@@ -9,6 +9,7 @@ Based on reverse-engineering from punitarani/fli.
 from copy import deepcopy
 import json
 import logging
+import threading
 import urllib.parse
 from typing import Any, Optional
 
@@ -30,8 +31,13 @@ from ._booking import (
     parse_booking_payload,
 )
 from .builders import CABIN_CLASS_MAP, CabinClass
-from .decoder import BookingOption, RawSearchResult, Itinerary, decode_result, _safe_get
-from .exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError
+from .decoder import BookingOption, RawSearchResult, Itinerary, decode_result, _safe_get, raise_if_error_envelope
+from .exceptions import (
+    SwoopHTTPError,
+    SwoopParseError,
+    SwoopRateLimitError,
+    SwoopUpstreamError,
+)
 from .models import Passengers, TransportConfig
 
 logger = logging.getLogger(__name__)
@@ -317,6 +323,13 @@ def _build_booking_f_req(
 
 _MAX_CLIENTS = 32
 _clients: dict[str, Any] = {}
+# Guards _clients mutation. _fetch_deals_per_origin (concurrent.futures
+# ThreadPoolExecutor) calls _get_client from up to 4 threads simultaneously;
+# without this lock the read-then-write on a cold key would race, two
+# threads would each construct a Client, and the eviction
+# `_clients.pop(next(iter(_clients)))` racing with another thread iterating
+# can raise RuntimeError.
+_clients_lock = threading.Lock()
 _default_country: Optional[str] = None
 _default_proxy: Optional[str] = None
 
@@ -381,22 +394,27 @@ def _get_client(proxy: Optional[str] = None, impersonate: Optional[str] = None) 
 
     Maintains separate Client instances per (proxy, impersonate) so that different
     proxy routes and fingerprint profiles don't interfere with each other.
+
+    Thread-safe: protected by `_clients_lock` so concurrent first-misses
+    from `_fetch_deals_per_origin`'s ThreadPoolExecutor don't race on
+    construction or eviction.
     """
     from primp import Client
 
     effective_proxy = proxy if proxy is not None else _default_proxy
     effective_impersonate = impersonate or "chrome"
     key = f"{effective_proxy or ''}|{effective_impersonate}"
-    if key not in _clients:
-        # Evict oldest entry if cache is full to prevent unbounded growth
-        # when callers rotate through many proxy URLs or impersonate profiles.
-        if len(_clients) >= _MAX_CLIENTS:
-            _clients.pop(next(iter(_clients)))
-        kwargs: dict[str, Any] = {"impersonate": effective_impersonate}
-        if effective_proxy:
-            kwargs["proxy"] = effective_proxy
-        _clients[key] = Client(**kwargs)
-    return _clients[key]
+    with _clients_lock:
+        if key not in _clients:
+            # Evict oldest entry if cache is full to prevent unbounded growth
+            # when callers rotate through many proxy URLs or impersonate profiles.
+            if len(_clients) >= _MAX_CLIENTS:
+                _clients.pop(next(iter(_clients)))
+            kwargs: dict[str, Any] = {"impersonate": effective_impersonate}
+            if effective_proxy:
+                kwargs["proxy"] = effective_proxy
+            _clients[key] = Client(**kwargs)
+        return _clients[key]
 
 
 def _apply_country(url: str, country: Optional[str]) -> str:
@@ -406,6 +424,50 @@ def _apply_country(url: str, country: Optional[str]) -> str:
         sep = "&" if "?" in url else "?"
         return f"{url}{sep}gl={effective.upper()}"
     return url
+
+
+def _post_with_retry(
+    client: Any,
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    *,
+    transport: TransportConfig = TransportConfig(),
+) -> Any:
+    """POST with exponential-backoff retry on HTTP 429.
+
+    Lower-level helper used by both :func:`_http_post` (which manages its
+    own client) and the deals fetch path (which manages its own client +
+    session). Lets both share one retry implementation.
+
+    Raises:
+        SwoopRateLimitError: If 429 persists after all retries.
+        SwoopHTTPError: If a non-200/non-429 response is received.
+    """
+    import random
+    import time
+
+    short_url = url.split("/")[-1]
+    # Always make at least one attempt: a negative `retries` (e.g. a stray
+    # `--retries -1` from the CLI, which has no lower bound) would otherwise
+    # make range() empty, fall off the end, and return None — crashing callers
+    # that dereference `res.text`.
+    for attempt in range(max(1, 1 + transport.retries)):
+        res = client.post(url, content=body, headers=headers, timeout=transport.timeout)
+        if res.status_code == 200:
+            logger.debug("HTTP 200 from %s (%d bytes)", short_url, len(res.text))
+            return res
+        if res.status_code == 429 and attempt < transport.retries:
+            delay = (2 ** attempt) + random.uniform(0, 1)
+            logger.info(
+                "HTTP 429 from %s, retrying in %.1fs (attempt %d/%d)",
+                short_url, delay, attempt + 1, transport.retries,
+            )
+            time.sleep(delay)
+            continue
+        if res.status_code == 429:
+            raise SwoopRateLimitError()
+        raise SwoopHTTPError(res.status_code)
 
 
 def _http_post(
@@ -428,26 +490,10 @@ def _http_post(
         SwoopRateLimitError: If 429 persists after all retries.
         SwoopHTTPError: If a non-200/non-429 response is received.
     """
-    import random
-    import time
-
     url = _apply_country(url, transport.country)
     client = _get_client(transport.proxy, transport.impersonate)
     headers = {"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}
-
-    for attempt in range(1 + transport.retries):
-        res = client.post(url, content=content, headers=headers, timeout=transport.timeout)
-        if res.status_code == 200:
-            logger.debug("HTTP 200 from %s (%d bytes)", url.split("/")[-1], len(res.text))
-            return res
-        if res.status_code == 429 and attempt < transport.retries:
-            delay = (2 ** attempt) + random.uniform(0, 1)
-            logger.info("HTTP 429 from %s, retrying in %.1fs (attempt %d/%d)", url.split("/")[-1], delay, attempt + 1, transport.retries)
-            time.sleep(delay)
-            continue
-        if res.status_code == 429:
-            raise SwoopRateLimitError()
-        raise SwoopHTTPError(res.status_code)
+    return _post_with_retry(client, url, content, headers, transport=transport)
 
 
 def search_raw(
@@ -478,6 +524,12 @@ def search_raw(
 
     Args:
         transport: HTTP transport configuration (default ``TransportConfig()``).
+
+    Raises:
+        SwoopUpstreamError: If Google rejects the request with a structured
+            ErrorResponse envelope (HTTP 200, no result payload) — an upstream
+            outage, distinct from a genuinely empty result, which returns
+            ``None``. See :func:`swoop.search` for the full transport-error set.
     """
     logger.debug(
         "search_raw %s->%s on %s (cabin=%s, adults=%d)",
@@ -571,6 +623,14 @@ def get_booking_results(
         registry_version: If provided, set as ``registry_version`` on each option.
         required_keys: If provided, warns when any key is missing from parsed options.
         transport: HTTP transport configuration (default ``TransportConfig()``).
+
+    Returns:
+        A list of :class:`BookingOption` (empty when nothing is bookable).
+
+    Raises:
+        SwoopUpstreamError: If Google rejects the request with a structured
+            ErrorResponse envelope (HTTP 200, no result payload) — an upstream
+            outage, distinct from a genuinely empty (no-options) result.
     """
     if isinstance(itinerary_or_token, Itinerary):
         itin = itinerary_or_token
@@ -621,11 +681,18 @@ def get_booking_results(
         transport=transport,
     )
 
-    return _parse_booking_rpc_response(
+    options = _parse_booking_rpc_response(
         res.text,
         registry_version=registry_version,
         required_keys=required_keys,
     )
+    if not options:
+        logger.warning(
+            "get_booking_results %s->%s on %s returned 0 options "
+            "(upstream RPC succeeded; token may be stale or itinerary unbookable)",
+            origin, destination, date,
+        )
+    return options
 
 
 def get_trip_booking_results(
@@ -664,6 +731,13 @@ def _parse_rpc_response(text: str) -> Optional[RawSearchResult]:
     Response format: `)]}'` security prefix -> strip -> JSON parse
     -> extract [0][2] -> JSON parse again -> flight data.
     The inner structure matches what decode_result() expects.
+
+    Raises:
+        SwoopUpstreamError: If Google returns a structured ErrorResponse
+            envelope (HTTP 200, but the request was rejected) instead of a
+            result payload. This is distinct from a genuinely empty result,
+            which returns a decoded result with no itineraries.
+        SwoopParseError: If the response is malformed JSON.
     """
     # Strip security prefix
     stripped = text.lstrip(")]}'")
@@ -676,14 +750,26 @@ def _parse_rpc_response(text: str) -> Optional[RawSearchResult]:
         raise SwoopParseError(f"Failed to parse RPC response JSON: {e}") from e
 
     # Extract inner JSON string at [0][2]
-    inner_json = None
     try:
-        inner_json = outer[0][2]
+        frame = outer[0]
+        inner_json = frame[2]
     except (IndexError, TypeError):
+        # outer[0] is missing or too short to index — fall through to the
+        # shared no-payload handling below, which decides between an upstream
+        # ErrorResponse envelope and a genuinely empty result.
         logger.warning("RPC response missing data at [0][2]")
-        return None
+        inner_json = None
 
     if not inner_json:
+        # No usable payload at [0][2]. Before treating this as an (empty)
+        # result, check whether Google rejected the request with a structured
+        # ErrorResponse envelope — surface that as a loud error so callers can
+        # distinguish an upstream outage from "no flights found". Scan every
+        # frame (not just outer[0]) so detection matches deals/explore and an
+        # envelope in a *later* frame (e.g. behind a leading ["di", 198]
+        # metadata frame) can't slip through as a silent None. The isinstance
+        # guard covers the except branch above, where outer may not be a list.
+        raise_if_error_envelope(outer if isinstance(outer, list) else [], endpoint="GetShoppingResults")
         return None
 
     # Inner value is a JSON string that needs to be parsed again

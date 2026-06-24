@@ -47,10 +47,11 @@ Itinerary summary:
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple
 
 from ._formatting import fmt_clock, fmt_duration
 from .builders import ItinerarySummary
+from .exceptions import SwoopUpstreamError
 
 logger = logging.getLogger(__name__)
 
@@ -68,14 +69,74 @@ def _safe_get(data: Any, path: list[int], default: Any = None) -> Any:
         return default
 
 
+def detect_error_envelope(frame: Any) -> Optional[Tuple[int, Optional[str]]]:
+    """Detect Google's structured ErrorResponse envelope in a ``wrb.fr`` frame.
+
+    A success frame is ``["wrb.fr", null, "<json>"]`` with the result payload at
+    index 2. When Google rejects the request it still answers HTTP 200 but
+    replaces that payload with an error block, e.g.::
+
+        ["wrb.fr", null, null, null, null,
+         [13, null, [["type.googleapis.com/travel.frontend.flights.ErrorResponse", ...]]]]
+
+    The leading int (``13`` here) is a gRPC status code (13 = INTERNAL). Returns
+    ``(grpc_code, type_url)`` when such a block is present, else ``None``.
+
+    Shared by every RPC parser (shopping, booking, deals, explore) so a Google
+    outage surfaces as :class:`~swoop.exceptions.SwoopUpstreamError` on all
+    endpoints instead of a silent empty result on some of them.
+
+    ``bool`` values and gRPC code ``0`` (OK) are deliberately NOT treated as
+    errors: ``bool`` is an ``int`` subclass, and ``0`` means success.
+    """
+    if not isinstance(frame, list):
+        return None
+    for element in frame:
+        if not (isinstance(element, list) and len(element) >= 3):
+            continue
+        code = element[0]
+        # A real gRPC error code is a plain, non-zero int. Exclude bool
+        # (a subclass of int) and 0 (OK) so neither trips a false positive.
+        if type(code) is not int or code == 0:
+            continue
+        type_url = _safe_get(element, [2, 0, 0])
+        if isinstance(type_url, str) and type_url.endswith(".ErrorResponse"):
+            return code, type_url
+    return None
+
+
+def raise_if_error_envelope(frames: list[Any], *, endpoint: str) -> None:
+    """Raise :class:`~swoop.exceptions.SwoopUpstreamError` if any frame is an
+    ErrorResponse envelope.
+
+    Centralizes the detect -> log -> raise reaction shared by every RPC parser
+    (shopping, booking, deals, explore) so a Google outage is reported
+    identically on all endpoints. Non-streaming parsers pass a single-frame
+    list. Returns normally when no frame carries an error envelope.
+    """
+    for frame in frames:
+        error = detect_error_envelope(frame)
+        if error is not None:
+            grpc_code, type_url = error
+            logger.warning(
+                "%s returned an ErrorResponse (gRPC %s, %s)",
+                endpoint, grpc_code, type_url,
+            )
+            raise SwoopUpstreamError(grpc_code, type_url=type_url)
+
+
 def _safe_tuple(val: Any, length: int, defaults: list) -> tuple:
-    """Convert a value to a tuple of fixed length with defaults for missing elements."""
-    if val is None:
-        return tuple(defaults[:length])
-    if isinstance(val, (list, tuple)):
-        result = list(val) + defaults
-        return tuple(result[:length])
-    return tuple(defaults[:length])
+    """Convert a value to a tuple of fixed length with defaults for missing or None elements.
+
+    Google Flights sometimes encodes a leading-zero hour by omitting it, sending
+    e.g. ``[None, 5]`` for ``00:05``, so None inside the list is treated the
+    same as a missing element.
+    """
+    seq: list = list(val) if isinstance(val, (list, tuple)) else []
+    return tuple(
+        seq[i] if i < len(seq) and seq[i] is not None else defaults[i]
+        for i in range(length)
+    )
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -289,17 +350,33 @@ class RawSearchResult:
 
 @dataclass
 class BookingOption:
-    """A single fare option from GetBookingResults."""
+    """A single fare option from GetBookingResults.
+
+    Seller fields (``seller_name``, ``seller_code``, ``booking_url``, ``logo_url``,
+    ``is_airline_direct``) describe who is selling the fare and how to reach the
+    booking page:
+
+    * ``booking_url`` is a ``google.com/travel/clk/f`` redirect reconstructed
+      from the RPC response. swoop only exposes it when the base URL is the
+      expected ``https://www.google.com/travel/clk/f`` endpoint; malformed,
+      reshaped, or non-Google bases produce an empty string.
+    * ``logo_url`` points at ``gstatic.com/flights/partner_logos/70px/...`` only
+      when Google explicitly provides ``logo_code``; empty otherwise. Consumers
+      that want a best-effort airline logo can construct the URL themselves
+      via ``{gstatic_base}/{seller_code}.png`` (works for IATA-style codes,
+      404s for OTA codes).
+    """
     price: int = 0
     brand_label: str = ""
     brand_code: str = ""
     is_basic: bool = False
     fare_family: str = ""
     rebookability_signal: str = ""
-    seller_name: str = ""        # Human-readable seller name, e.g. "Gotogate", "Qatar Airways"
-    seller_code: str = ""        # Internal seller code, e.g. "ETRAVELI_Gotogate", "QR"
-    booking_url: str = ""        # google.com/travel/clk/f redirect that opens the seller's booking page
-    logo_url: str = ""           # https://www.gstatic.com/flights/partner_logos/70px/<logo_code>.png (falls back to <seller_code>.png when logo_code is absent)
+    seller_name: str = ""        # e.g. "Gotogate", "Qatar Airways"
+    seller_code: str = ""        # e.g. "ETRAVELI_Gotogate", "QR"
+    booking_url: str = ""
+    logo_url: str = ""
+    is_airline_direct: bool = False
     _is_basic_by_flags: bool = False
     _is_basic_by_text: bool = False
     _option_index: Optional[int] = None
@@ -321,9 +398,9 @@ class BookingOption:
     def __repr__(self) -> str:
         parts = [f"price={self.price}"]
         if self.seller_name:
-            parts.append(f"seller='{self.seller_name}'")
-        elif self.brand_label:
-            parts.append(f"'{self.brand_label}'")
+            parts.append(f"seller={self.seller_name!r}")
+        if self.brand_label:
+            parts.append(f"{self.brand_label!r}")
         if self.is_basic:
             parts.append("basic")
         return f"BookingOption({' '.join(parts)})"

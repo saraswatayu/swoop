@@ -36,14 +36,31 @@ def _format_price(price: Optional[int], currency: Optional[str] = None) -> str:
     return f"{_currency_symbol(currency)}{price:,}"
 
 
-def _stderr_console(**kwargs) -> Console:
-    """Console that writes to stderr (for non-data output)."""
-    return Console(stderr=True, **kwargs)
-
-
 def _stdout_console(**kwargs) -> Console:
     """Console that writes to stdout."""
     return Console(**kwargs)
+
+
+# CSV-injection guard: when Excel/Sheets/LibreOffice open a CSV and see a cell
+# beginning with `=`, `+`, `-`, `@`, tab, or CR, they treat it as a formula.
+# Google's RPC returns seller/brand/place strings that swoop passes through
+# opaquely; if any ever start with one of those characters, opening the CSV
+# could execute attacker-controlled content. Prefix with a single quote to
+# neuter the cell while keeping it human-readable after manual unquoting.
+_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value) -> str:
+    """Neuter CSV formula-injection on a cell value; "" for None/empty.
+
+    Shared by the price/deals/explore CSV formatters.
+    """
+    if value is None or value == "":
+        return ""
+    s = str(value)
+    if s.startswith(_DANGEROUS_PREFIXES):
+        return "'" + s
+    return s
 
 
 # ---------------------------------------------------------------------------
@@ -129,44 +146,6 @@ def _trip_header(
     if date:
         trip += f" · {format_date_display(date)}"
     return trip
-
-
-def _trip_leg_line(leg) -> str:
-    itinerary = leg.itinerary
-    if itinerary is None:
-        return f"{leg.origin}->{leg.destination} ({leg.date})"
-    dep = _format_clock(itinerary.departure_time)
-    if dep is None and itinerary.segments:
-        dep = _format_clock(itinerary.segments[0].departure_time)
-    arr = _format_clock(itinerary.arrival_time)
-    if arr is None and itinerary.segments:
-        arr = _format_clock(itinerary.segments[-1].arrival_time)
-    has_overnight = any(getattr(seg, "overnight", False) for seg in itinerary.segments)
-    arr_suffix = "+1" if has_overnight else ""
-    duration = format_duration(itinerary.travel_time)
-    stops = itinerary.stop_count if itinerary.stop_count is not None else len(itinerary.layovers)
-    has_overnight_layover = any(getattr(lay, "is_overnight", False) for lay in itinerary.layovers)
-    stop_str = "Nonstop" if stops == 0 else f"{stops} stop{'s' if stops > 1 else ''}"
-    if has_overnight_layover:
-        stop_str += " (overnight)"
-    # Show legroom for nonstop flights with a single segment
-    legroom_str = ""
-    if stops == 0 and itinerary.segments and len(itinerary.segments) == 1:
-        lr = itinerary.segments[0].legroom
-        if lr:
-            legroom_str = f"  {lr}"
-    route = "->".join(
-        [segment.departure_airport_code for segment in itinerary.segments] +
-        ([itinerary.segments[-1].arrival_airport_code] if itinerary.segments else [])
-    )
-    return (
-        f"{_flight_summary(itinerary)}  {route or f'{leg.origin}->{leg.destination}'}  "
-        f"{dep or '?'}-{arr or '?'}{arr_suffix}  {duration}  {stop_str}{legroom_str}"
-    )
-
-
-def _trip_lines(option) -> list[str]:
-    return [f"Leg {index + 1}: {_trip_leg_line(leg)}" for index, leg in enumerate(option.legs)]
 
 
 def _trip_summary(option) -> str:
@@ -582,7 +561,8 @@ def format_price_table(
         _render_resolved_legs(console, result.resolved_legs)
 
     currency = result.currency
-    console.print(f" [bold green]Price: {_format_price(result.price, currency)}[/bold green]")
+    estimate_tag = " [yellow](estimate)[/yellow]" if result.is_estimate else ""
+    console.print(f" [bold green]Price: {_format_price(result.price, currency)}[/bold green]{estimate_tag}")
 
     if result.fare_brand:
         console.print(f" [dim]Fare: {result.fare_brand}[/dim]")
@@ -625,12 +605,20 @@ def format_price_json(
         "currency": currency,
         "fare_brand": result.fare_brand,
         "is_basic_economy": result.is_basic_economy,
+        "is_estimate": result.is_estimate,
         "booking_options": [
             {
                 "brand_label": opt.brand_label,
                 "brand_code": opt.brand_code,
                 "price": opt.price,
                 "is_basic": opt.is_basic,
+                "fare_family": opt.fare_family,
+                "rebookability_signal": opt.rebookability_signal,
+                "seller_name": opt.seller_name,
+                "seller_code": opt.seller_code,
+                "booking_url": opt.booking_url,
+                "logo_url": opt.logo_url,
+                "is_airline_direct": opt.is_airline_direct,
             }
             for opt in result.booking_options
         ] if result.booking_options else [],
@@ -661,3 +649,390 @@ def format_price_brief(
     trip_type = f"{len(query_legs or result.resolved_legs or [])}-leg"
     brand = f" ({result.fare_brand})" if result.fare_brand else ""
     print(f"{_format_price(result.price, result.currency)}{brand} {trip_type}")
+
+
+def format_price_csv(
+    result,
+    *,
+    query_legs=None,
+) -> None:
+    """Render a price check result as CSV to stdout.
+
+    One row per booking option, so callers can sort/filter fares
+    across sellers in a spreadsheet. The header row always exists
+    even when the result has no booking_options (the chosen fare
+    is still emitted as a single row).
+    """
+    # Lowercase so spreadsheet filters like `is_airline_direct == TRUE`
+    # match — Python's str(True) is "True", which is parsed as text by
+    # most consumers and trips up case-sensitive comparisons.
+    def _b(v: bool) -> str:
+        return "true" if v else "false"
+
+    _s = _csv_safe
+    currency = result.currency or ""
+    writer = csv.writer(sys.stdout)
+    writer.writerow([
+        "price", "currency", "fare_brand", "is_basic_economy", "is_estimate",
+        "brand_label", "brand_code", "is_basic",
+        "fare_family", "rebookability_signal",
+        "seller_name", "seller_code", "is_airline_direct",
+        "booking_url", "logo_url",
+    ])
+    if result.booking_options:
+        for opt in result.booking_options:
+            writer.writerow([
+                opt.price,
+                currency,
+                _s(result.fare_brand),
+                _b(result.is_basic_economy),
+                _b(result.is_estimate),
+                _s(opt.brand_label),
+                _s(opt.brand_code),
+                _b(opt.is_basic),
+                _s(opt.fare_family),
+                _s(opt.rebookability_signal),
+                _s(opt.seller_name),
+                _s(opt.seller_code),
+                _b(opt.is_airline_direct),
+                _s(opt.booking_url),
+                _s(opt.logo_url),
+            ])
+    else:
+        # No booking options surfaced — emit a single row with the chosen fare
+        # so downstream tooling still has data to work with.
+        writer.writerow([
+            result.price,
+            currency,
+            _s(result.fare_brand),
+            _b(result.is_basic_economy),
+            _b(result.is_estimate),
+            "", "", "", "", "", "", "", "", "", "",
+        ])
+
+
+# ---------------------------------------------------------------------------
+# Deals formatters
+# ---------------------------------------------------------------------------
+
+
+def _deals_stops_text(stops: Optional[int]) -> Text:
+    """Colored stop count for deals.
+
+    ``None`` means upstream didn't report stops — render "?" in dim
+    rather than collapsing to "Nonstop" (which would mislead the user
+    into booking a multi-stop itinerary).
+    """
+    if stops is None:
+        return Text("?", style="dim")
+    if stops == 0:
+        return Text("Nonstop", style="green")
+    label = f"{stops} stop{'s' if stops != 1 else ''}"
+    return Text(label, style="yellow" if stops == 1 else "red")
+
+
+def _deals_date_range(deal) -> str:
+    """Format departure-return date range compactly."""
+    from datetime import date as _date
+
+    def _fmt(value) -> str:
+        # Portable "Mon D" (no leading zero on day). Avoid strftime("%-d")
+        # which is POSIX-only and ValueErrors on Windows ucrt.
+        return f"{value.strftime('%b')} {value.day}"
+
+    dep = deal.departure_date
+    ret = deal.return_date
+    if not dep:
+        return "\u2014"
+    d: Optional[_date]
+    try:
+        d = _date.fromisoformat(dep)
+        dep_str = _fmt(d)
+    except (ValueError, TypeError):
+        d = None
+        dep_str = dep
+    if not ret:
+        return dep_str
+    try:
+        r = _date.fromisoformat(ret)
+        if d is not None and d.month == r.month:
+            ret_str = str(r.day)
+        else:
+            ret_str = _fmt(r)
+    except (ValueError, TypeError):
+        ret_str = ret
+    return f"{dep_str}\u2013{ret_str}"
+
+
+def format_deals_table(
+    result,
+    *,
+    cabin: str = "economy",
+    no_color: bool = False,
+    limit: Optional[int] = None,
+) -> None:
+    """Render deals as a Rich table to stdout."""
+    console = _stdout_console(no_color=no_color)
+    deals = list(result.deals[:limit]) if limit else list(result.deals)
+    currency = result.currency
+
+    table = Table(title=f"Deals from {result.origin} ({cabin})", show_lines=False)
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Destination", min_width=20)
+    table.add_column("Dates", min_width=12)
+    table.add_column("Price", justify="right")
+    table.add_column("Typical", justify="right", style="dim")
+    table.add_column("Savings", justify="right")
+    table.add_column("Airline")
+    table.add_column("Stops")
+    table.add_column("Duration", justify="right")
+
+    for i, deal in enumerate(deals, 1):
+        city = deal.destination_city
+        if deal.destination_country:
+            city += f", {deal.destination_country}"
+        dest_text = f"{city} ({deal.destination})"
+
+        savings = Text("")
+        if deal.discount_pct is not None:
+            savings = Text(f"{deal.discount_pct}% off", style="bold green")
+
+        dur = format_duration(deal.duration_minutes) if deal.duration_minutes else "\u2014"
+
+        # Prefer human names; fall back to codes; "*" sentinel means multi-airline.
+        airline_label = ", ".join(deal.airline_names) or ", ".join(deal.airlines)
+
+        table.add_row(
+            str(i),
+            dest_text,
+            _deals_date_range(deal),
+            _format_price(deal.price, currency),
+            _format_price(deal.typical_price, currency),
+            savings,
+            airline_label,
+            _deals_stops_text(deal.stops),
+            dur,
+        )
+
+    console.print(table)
+
+
+def format_deals_json(
+    result,
+    *,
+    cabin: str = "economy",
+    limit: Optional[int] = None,
+) -> None:
+    """Render deals as JSON to stdout."""
+    deals = list(result.deals[:limit]) if limit else list(result.deals)
+    output = {
+        "query": {"origin": result.origin, "cabin": cabin},
+        "currency": result.currency,
+        "total_deals": len(result.deals),
+        # `partial` surfaces the per-origin-failure signal so CLI-orchestrated
+        # cron pipelines (jq-style diffing) can detect partial responses and
+        # refuse to overwrite their own baselines. Without this key, a script
+        # comparing today's vs yesterday's JSON would treat a failed-origin's
+        # deals as legitimately gone.
+        "partial": result.partial,
+        "deals": [
+            {
+                "index": i,
+                "origin": d.origin,
+                "destination": d.destination,
+                "destination_city": d.destination_city,
+                "destination_country": d.destination_country,
+                "departure_date": d.departure_date,
+                "return_date": d.return_date,
+                "price": d.price,
+                "typical_price": d.typical_price,
+                "discount_pct": d.discount_pct,
+                "airlines": d.airlines,
+                "airline_names": d.airline_names,
+                "duration_minutes": d.duration_minutes,
+                "stops": d.stops,
+                "trip_days": d.trip_days,
+                "destination_region": d.destination_region.value if d.destination_region else None,
+                "fingerprint": d.fingerprint,
+                "booking_url": d.booking_url,
+                # Query context: downstream consumers need these to
+                # reproduce search_deal(d) faithfully (same cabin /
+                # passenger count / basic-economy inclusion).
+                "query_cabin": d.query_cabin,
+                "query_adults": d.query_adults,
+                "query_include_basic_economy": d.query_include_basic_economy,
+            }
+            for i, d in enumerate(deals, 1)
+        ],
+    }
+    print(json.dumps(output, indent=2))
+
+
+def format_deals_csv(
+    result,
+    *,
+    limit: Optional[int] = None,
+) -> None:
+    """Render deals as CSV to stdout."""
+    deals = list(result.deals[:limit]) if limit else list(result.deals)
+    _s = _csv_safe
+    writer = csv.writer(sys.stdout)
+    writer.writerow([
+        "origin", "destination", "destination_city", "destination_country",
+        "destination_region",
+        "departure_date", "return_date", "price", "typical_price",
+        "discount_pct", "airlines", "airline_names",
+        "duration_minutes", "stops", "trip_days", "fingerprint",
+    ])
+    for d in deals:
+        writer.writerow([
+            _s(d.origin), _s(d.destination), _s(d.destination_city), _s(d.destination_country),
+            d.destination_region.value if d.destination_region else "",
+            _s(d.departure_date), _s(d.return_date or ""), d.price,
+            d.typical_price or "", d.discount_pct or "",
+            _s("|".join(d.airlines)), _s("|".join(d.airline_names)),
+            d.duration_minutes or "", d.stops, d.trip_days or "", d.fingerprint,
+        ])
+
+
+def format_deals_brief(
+    result,
+    *,
+    limit: Optional[int] = None,
+) -> None:
+    """Render deals in compact one-line-per-deal format to stdout."""
+    deals = list(result.deals[:limit]) if limit else list(result.deals)
+    currency = result.currency
+    for i, d in enumerate(deals, 1):
+        price_str = _format_price(d.price, currency)
+        savings = f"  {d.discount_pct}% off" if d.discount_pct else ""
+        if d.stops is None:
+            stops = "?"
+        elif d.stops == 0:
+            stops = "Nonstop"
+        else:
+            stops = f"{d.stops} stop{'s' if d.stops != 1 else ''}"
+        dates = _deals_date_range(d)
+        airline_label = ", ".join(d.airline_names) or ", ".join(d.airlines)
+        print(f"{i:3d}  {d.destination:4s}  {d.destination_city:<25s} {price_str:>10s}{savings:>10s}  {dates:>12s}  {stops:>8s}  {airline_label}")
+
+
+# ---------------------------------------------------------------------------
+# Explore formatters
+# ---------------------------------------------------------------------------
+
+
+def _explore_date_range(d) -> str:
+    """Compact suggested-date range; just the departure for one-way."""
+    if not d.departure_date:
+        return "—"
+    dep = format_date_display(d.departure_date)
+    if d.return_date:
+        return f"{dep} – {format_date_display(d.return_date)}"
+    return dep
+
+
+def format_explore_table(
+    result,
+    *,
+    cabin: str = "economy",
+    no_color: bool = False,
+    limit: Optional[int] = None,
+) -> None:
+    """Render explore destinations as a Rich table to stdout."""
+    console = _stdout_console(no_color=no_color)
+    dests = list(result.destinations[:limit]) if limit else list(result.destinations)
+
+    table = Table(title=f"Explore from {result.origin} ({cabin})", show_lines=False)
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Destination", min_width=20)
+    table.add_column("Airport", width=7)
+    table.add_column("Dates", min_width=12)
+    table.add_column("Drive", justify="right")
+
+    for i, d in enumerate(dests, 1):
+        name = d.destination_name
+        if d.destination_country:
+            name += f", {d.destination_country}"
+        drive = format_duration(d.drive_minutes) if d.drive_minutes is not None else "—"
+        table.add_row(str(i), name, d.destination or "—", _explore_date_range(d), drive)
+
+    console.print(table)
+
+
+def format_explore_json(
+    result,
+    *,
+    cabin: str = "economy",
+    limit: Optional[int] = None,
+) -> None:
+    """Render explore destinations as JSON to stdout."""
+    dests = list(result.destinations[:limit]) if limit else list(result.destinations)
+    output = {
+        "query": {"origin": result.origin, "cabin": cabin},
+        "origin": {
+            "code": result.origin,
+            "name": result.origin_name,
+            "place_id": result.origin_place_id,
+            "latitude": result.origin_latitude,
+            "longitude": result.origin_longitude,
+        },
+        "total_destinations": len(result.destinations),
+        "destinations": [
+            {
+                "index": i,
+                "destination": d.destination,
+                "destination_name": d.destination_name,
+                "destination_country": d.destination_country,
+                "place_id": d.place_id,
+                "latitude": d.latitude,
+                "longitude": d.longitude,
+                "departure_date": d.departure_date,
+                "return_date": d.return_date,
+                "drive_minutes": d.drive_minutes,
+                "image_url": d.image_url,
+                "secondary_image_url": d.secondary_image_url,
+            }
+            for i, d in enumerate(dests, 1)
+        ],
+    }
+    print(json.dumps(output, indent=2))
+
+
+def format_explore_csv(
+    result,
+    *,
+    limit: Optional[int] = None,
+) -> None:
+    """Render explore destinations as CSV to stdout."""
+    dests = list(result.destinations[:limit]) if limit else list(result.destinations)
+    _s = _csv_safe
+    writer = csv.writer(sys.stdout)
+    writer.writerow([
+        "origin", "destination", "destination_name", "destination_country",
+        "place_id", "latitude", "longitude",
+        "departure_date", "return_date", "drive_minutes",
+    ])
+    for d in dests:
+        writer.writerow([
+            _s(d.origin), _s(d.destination or ""), _s(d.destination_name),
+            _s(d.destination_country), _s(d.place_id),
+            d.latitude if d.latitude is not None else "",
+            d.longitude if d.longitude is not None else "",
+            _s(d.departure_date or ""), _s(d.return_date or ""),
+            d.drive_minutes if d.drive_minutes is not None else "",
+        ])
+
+
+def format_explore_brief(
+    result,
+    *,
+    limit: Optional[int] = None,
+) -> None:
+    """Render explore destinations in compact one-line-per-destination format."""
+    dests = list(result.destinations[:limit]) if limit else list(result.destinations)
+    for i, d in enumerate(dests, 1):
+        dur = format_duration(d.drive_minutes) if d.drive_minutes is not None else ""
+        dates = _explore_date_range(d)
+        code = d.destination or "???"
+        print(f"{i:3d}  {code:4s}  {d.destination_name:<25s}  {dates:>16s}  {dur}")

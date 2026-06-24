@@ -1,6 +1,7 @@
 """CLI commands for swoop: search and price."""
 
 from contextlib import nullcontext
+from typing import Optional, TypedDict
 
 import click
 from rich.console import Console
@@ -11,11 +12,63 @@ from .utils import (
     IATA_CODE,
     SORT_MAP,
     check_past_date,
+    configure_verbose_logging,
+    handle_rpc_error,
+    resolve_quiet,
 )
+
+
+class _SearchFormatKwargs(TypedDict, total=False):
+    """Shared kwargs passed to ``format_search_table`` / ``format_search_json``.
+
+    The shapes drifted between the two formatters historically; defining
+    the union here lets pyright narrow each value to its declared type
+    instead of widening to the union of all values (which is what the
+    old ``dict[str, Any]`` annotation defended against).
+
+    Note the ``origin`` / ``destination`` / ``date`` fields are non-
+    optional even though Click parses them as ``Optional[str]`` at the
+    command boundary. They are narrowed before this TypedDict is built
+    (see search_cmd) so the formatter call sites don't have to repeat
+    the narrowing.
+    """
+
+    origin: str
+    destination: str
+    date: str
+    cabin: str
+    adults: int
+    return_date: Optional[str]
+    legs: Optional[list]
+    limit: Optional[int]
+    price_commands: Optional[list[str]]
 
 
 def _err_console(no_color: bool = False) -> Console:
     return Console(stderr=True, no_color=no_color)
+
+
+def _parse_trip_length(trip_length, *, err, ctx: click.Context) -> Optional[tuple[int, int]]:
+    """Parse a ``MIN-MAX`` nights range; ``ctx.exit(2)`` on malformed input.
+
+    Shared by the deals and explore commands, which validate the
+    ``--trip-length`` flag identically. Returns ``None`` when no value was
+    given, otherwise the ``(lo, hi)`` pair.
+    """
+    if not trip_length:
+        return None
+    bits = trip_length.split("-")
+    try:
+        if len(bits) != 2:
+            raise ValueError("must have exactly two parts")
+        lo, hi = int(bits[0]), int(bits[1])
+    except (IndexError, ValueError):
+        err.print("[red]Error: --trip-length must be MIN-MAX (e.g. 5-10)[/red]")
+        ctx.exit(2)
+    if not (0 <= lo <= hi <= 365):
+        err.print(f"[red]Error: --trip-length needs 0 <= MIN <= MAX <= 365 (got {lo}-{hi})[/red]")
+        ctx.exit(2)
+    return (lo, hi)
 
 
 def _run_search(
@@ -217,7 +270,10 @@ def _output_options(formats: list[str]):
         options = [
             click.option("-o", "--output", "output_format", type=click.Choice(formats, case_sensitive=False), default=formats[0], show_default=True, help="Output format."),
             click.option("--no-color", is_flag=True, default=False, help="Disable color output."),
-            click.option("-q", "--quiet", is_flag=True, default=False, help="Suppress spinners/headers (for piping)."),
+            click.option("-q", "--quiet", is_flag=True, default=False,
+                         help="Suppress spinners/headers. Auto-on when stdout is not a TTY."),
+            click.option("-v", "--verbose", is_flag=True, default=False,
+                         help="Show debug logging (RPC URLs, response sizes, retries) on stderr."),
         ]
         for option in reversed(options):
             f = option(f)
@@ -248,7 +304,7 @@ def search_cmd(
     country, proxy,
     timeout, retries, max_results, beam_width, time_budget,
     limit, show_price_commands,
-    output_format, no_color, quiet,
+    output_format, no_color, quiet, verbose,
 ):
     """Search for flights.
 
@@ -261,7 +317,7 @@ def search_cmd(
       swoop search JFK LAX 2026-06-15 --show-price-commands
       swoop search JFK LAX 2026-06-15 -o json -q | jq '.results[0]'
     """
-    from swoop.exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError
+    from swoop.exceptions import SwoopError
 
     from .formatters import (
         format_search_brief,
@@ -270,6 +326,8 @@ def search_cmd(
         format_search_table,
     )
 
+    configure_verbose_logging(ctx, verbose)
+    quiet = resolve_quiet(quiet)
     err = _err_console(no_color)
     has_positional = any(value is not None for value in (origin, destination, date))
     has_full_positional = all(value is not None for value in (origin, destination, date))
@@ -303,7 +361,7 @@ def search_cmd(
         ctx.exit(2)
 
     if has_leg:
-        for leg_origin, leg_destination, leg_date in leg:
+        for _leg_origin, _leg_destination, leg_date in leg:
             warning = check_past_date(leg_date)
             if warning:
                 err.print(f"[yellow]{warning}[/yellow]")
@@ -350,15 +408,8 @@ def search_cmd(
         except ValueError as e:
             err.print(f"[red]Error: {e}[/red]")
             ctx.exit(2)
-        except SwoopRateLimitError:
-            err.print("[red]Rate limited. Wait a few minutes. Tip: use --retries 3[/red]")
-            ctx.exit(3)
-        except SwoopHTTPError as e:
-            err.print(f"[red]Google Flights returned HTTP {e.status_code}[/red]")
-            ctx.exit(3)
-        except SwoopParseError:
-            err.print("[red]Could not parse Google Flights response[/red]")
-            ctx.exit(4)
+        except SwoopError as e:
+            handle_rpc_error(e, err=err, ctx=ctx)
 
     if result is None or not result.results:
         if has_leg:
@@ -370,9 +421,18 @@ def search_cmd(
             )
         ctx.exit(1)
 
-    display_origin = leg[0][0] if has_leg else origin
-    display_destination = leg[-1][1] if has_leg else destination
-    display_date = leg[0][2] if has_leg else date
+    assert result is not None  # narrowed by the ctx.exit(1) above
+    if has_leg:
+        display_origin: str = leg[0][0]
+        display_destination: str = leg[-1][1]
+        display_date: str = leg[0][2]
+    else:
+        # has_full_positional was enforced above via ctx.exit(2); pyright
+        # can't see through Click's exit, so re-assert here for the typer.
+        assert origin is not None and destination is not None and date is not None
+        display_origin = origin
+        display_destination = destination
+        display_date = date
     display_return_date = None if has_leg else return_date
     display_options = list(result.results[:limit]) if limit else list(result.results)
     price_commands = None
@@ -381,13 +441,17 @@ def search_cmd(
             _build_price_selector_command(option.selector)
             for option in display_options
         ]
-    fmt_kwargs = dict(
-        origin=display_origin, destination=display_destination, date=display_date,
-        cabin=cabin, adults=passengers, return_date=display_return_date,
-        legs=leg if has_leg else None,
-        limit=limit,
-        price_commands=price_commands,
-    )
+    fmt_kwargs: _SearchFormatKwargs = {
+        "origin": display_origin,
+        "destination": display_destination,
+        "date": display_date,
+        "cabin": cabin,
+        "adults": passengers,
+        "return_date": display_return_date,
+        "legs": list(leg) if has_leg else None,
+        "limit": limit,
+        "price_commands": price_commands,
+    }
 
     if output_format == "table":
         format_search_table(result, no_color=no_color, **fmt_kwargs)
@@ -422,7 +486,7 @@ def search_cmd(
 @click.option("--proxy", type=str, default=None, help="HTTP/SOCKS5 proxy URL.")
 @click.option("--timeout", type=int, default=90, show_default=True)
 @click.option("--retries", type=int, default=2, show_default=True)
-@_output_options(["table", "json", "brief"])
+@_output_options(["table", "json", "csv", "brief"])
 @click.pass_context
 def price_cmd(
     ctx, origin, destination,
@@ -432,7 +496,7 @@ def price_cmd(
     max_stops, include_basic,
     country, proxy,
     timeout, retries,
-    output_format, no_color, quiet,
+    output_format, no_color, quiet, verbose,
 ):
     """Check the current bookable fare for a chosen itinerary.
 
@@ -450,10 +514,17 @@ def price_cmd(
       swoop price --selector 'swoop:sel:1:...'
     """
     import swoop
-    from swoop.exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError
+    from swoop.exceptions import SwoopError
 
-    from .formatters import format_price_brief, format_price_json, format_price_table
+    from .formatters import (
+        format_price_brief,
+        format_price_csv,
+        format_price_json,
+        format_price_table,
+    )
 
+    configure_verbose_logging(ctx, verbose)
+    quiet = resolve_quiet(quiet)
     err = _err_console(no_color)
 
     has_route_args = any(value is not None for value in (origin, destination))
@@ -524,10 +595,12 @@ def price_cmd(
                 err.print(f"[yellow]{warning}[/yellow]")
                 break
     else:
+        assert depart is not None  # not has_selector and not has_leg => has_depart
         warning = check_past_date(depart[0])
         if warning:
             err.print(f"[yellow]{warning}[/yellow]")
         elif has_return:
+            assert return_leg is not None  # has_return narrows return_leg
             warning = check_past_date(return_leg[0])
             if warning:
                 err.print(f"[yellow]{warning}[/yellow]")
@@ -562,6 +635,8 @@ def price_cmd(
                     transport=transport,
                 )
             else:
+                assert depart is not None  # has_depart guards this branch
+                assert origin is not None and destination is not None
                 pax = swoop.Passengers(
                     adults=passengers,
                     children=children,
@@ -574,8 +649,8 @@ def price_cmd(
                     origin=origin,
                     destination=destination,
                     date=depart[0],
-                    return_flight_number=return_leg[1] if has_return else None,
-                    return_date=return_leg[0] if has_return else None,
+                    return_flight_number=return_leg[1] if return_leg is not None else None,
+                    return_date=return_leg[0] if return_leg is not None else None,
                     cabin=cabin,
                     passengers=pax,
                     max_stops=max_stops,
@@ -585,15 +660,8 @@ def price_cmd(
     except ValueError as e:
         err.print(f"[red]Error: {e}[/red]")
         ctx.exit(2)
-    except SwoopRateLimitError:
-        err.print("[red]Rate limited. Wait a few minutes. Tip: use --retries 3[/red]")
-        ctx.exit(3)
-    except SwoopHTTPError as e:
-        err.print(f"[red]Google Flights returned HTTP {e.status_code}[/red]")
-        ctx.exit(3)
-    except SwoopParseError:
-        err.print("[red]Could not parse Google Flights response[/red]")
-        ctx.exit(4)
+    except SwoopError as e:
+        handle_rpc_error(e, err=err, ctx=ctx)
 
     if result is None:
         if has_selector:
@@ -601,8 +669,10 @@ def price_cmd(
         elif has_leg:
             err.print("[yellow]Selected itinerary was not found for the requested trip.[/yellow]")
         else:
+            assert depart is not None  # not has_selector and not has_leg => has_depart
             trip = f"{origin} -> {destination} on {depart[0]}"
             if has_return:
+                assert return_leg is not None
                 trip += f" / {destination} -> {origin} on {return_leg[0]}"
             err.print(
                 f"[yellow]Requested itinerary was not found for {trip}.[/yellow]"
@@ -610,6 +680,7 @@ def price_cmd(
         ctx.exit(1)
 
     if not has_selector and not has_leg:
+        assert depart is not None  # has_depart guards this branch
         query_legs = [
             {
                 "flight_number": depart[1],
@@ -620,6 +691,7 @@ def price_cmd(
             }
         ]
         if has_return:
+            assert return_leg is not None
             query_legs.append(
                 {
                     "flight_number": return_leg[1],
@@ -634,7 +706,272 @@ def price_cmd(
 
     if output_format == "json":
         format_price_json(result, query_legs=query_legs)
+    elif output_format == "csv":
+        format_price_csv(result, query_legs=query_legs)
     elif output_format == "brief":
         format_price_brief(result, query_legs=query_legs)
     else:
         format_price_table(result, query_legs=query_legs, no_color=no_color)
+
+
+@click.command("deals")
+@click.argument("origin", type=str)
+@click.option("-c", "--cabin", type=click.Choice(CABIN_CHOICES, case_sensitive=False),
+              default="economy", show_default=True, help="Cabin class.")
+@click.option("-n", "--nonstop", is_flag=True, default=False, help="Nonstop flights only.")
+@click.option("--max-stops", type=click.IntRange(0, 2), default=None, help="Max stops (0, 1, or 2).")
+@click.option("-a", "--airline", "airlines", multiple=True,
+              help="Filter to specific airline IATA codes (e.g. -a DL -a UA). Repeatable.")
+@click.option("-p", "--passengers", type=int, default=1, show_default=True, help="Number of adults.")
+@click.option("--per-origin", is_flag=True, default=False,
+              help="When origin is a comma-separated list, fetch each origin "
+                   "in parallel and merge (vs one RPC call with the airport set).")
+@click.option("--include-basic", is_flag=True, default=False,
+              help="Include basic-economy fares (default: excluded, matching `swoop search`).")
+@click.option("--depart-window", type=str, default=None,
+              help="Outbound depart window YYYY-MM-DD,YYYY-MM-DD (inclusive). Client-side filter.")
+@click.option("--trip-length", type=str, default=None,
+              help="Trip length range MIN-MAX nights (e.g. 5-10). Client-side filter.")
+@click.option("--destination", "dest_whitelist", multiple=True,
+              help="Whitelist destination IATA. Repeatable. Client-side filter.")
+@click.option("--exclude-destination", "dest_blacklist", multiple=True,
+              help="Exclude destination IATA. Repeatable. Client-side filter.")
+@click.option("--region", "region_name", type=click.Choice(
+    ["north-america", "caribbean", "latin-america", "europe", "africa", "middle-east", "asia-pacific"],
+    case_sensitive=False), default=None,
+    help="Limit to a region. Requires airportsdata. Client-side filter.")
+@click.option("--max-price", type=int, default=None,
+              help="Max price per passenger. Client-side filter.")
+@click.option("--min-discount", type=int, default=None,
+              help="Min discount percentage. Client-side filter.")
+@click.option("--country", type=str, default=None, help="Point-of-sale country code.")
+@click.option("--proxy", type=str, default=None, help="HTTP/SOCKS5 proxy URL.")
+@click.option("--timeout", type=int, default=90, show_default=True, help="HTTP timeout in seconds.")
+@click.option("--retries", type=int, default=2, show_default=True, help="Retries on rate limit.")
+@click.option("-l", "--limit", type=int, default=None, help="Max deals to display.")
+@_output_options(["table", "json", "csv", "brief"])
+@click.pass_context
+def deals_cmd(
+    ctx, origin, cabin, nonstop, max_stops, airlines, passengers, per_origin,
+    include_basic,
+    depart_window, trip_length, dest_whitelist, dest_blacklist, region_name,
+    max_price, min_discount,
+    country, proxy, timeout, retries,
+    limit, output_format, no_color, quiet, verbose,
+):
+    """Discover the best flight deals from an airport.
+
+    \b
+    Examples:
+      swoop deals JFK
+      swoop deals JFK --nonstop --cabin business
+      swoop deals JFK -o json -q | jq '.deals[0]'
+    """
+    from swoop.exceptions import SwoopError
+
+    from .formatters import (
+        format_deals_brief,
+        format_deals_csv,
+        format_deals_json,
+        format_deals_table,
+    )
+
+    import swoop
+
+    configure_verbose_logging(ctx, verbose)
+    quiet = resolve_quiet(quiet)
+    err = _err_console(no_color)
+
+    stops = max_stops
+    if nonstop:
+        stops = 0
+
+    pax = swoop.Passengers(adults=passengers)
+    transport = swoop.TransportConfig(
+        timeout=timeout, retries=retries, country=country, proxy=proxy,
+    )
+
+    # Multi-origin: comma-separated string → list of IATAs.
+    origin_arg: str | list[str]
+    if "," in origin:
+        origin_arg = [code.strip().upper() for code in origin.split(",") if code.strip()]
+    else:
+        origin_arg = origin.upper()
+
+    # Parse client-side filter inputs from their CLI shapes.
+    parsed_depart_window: Optional[tuple[str, str]] = None
+    if depart_window:
+        from datetime import date as _date
+        bits = [b.strip() for b in depart_window.split(",")]
+        if len(bits) != 2:
+            err.print("[red]Error: --depart-window must be START,END (YYYY-MM-DD,YYYY-MM-DD)[/red]")
+            ctx.exit(2)
+            return
+        try:
+            start = _date.fromisoformat(bits[0])
+            end = _date.fromisoformat(bits[1])
+        except ValueError as exc:
+            err.print(f"[red]Error: --depart-window dates must be ISO YYYY-MM-DD ({exc})[/red]")
+            ctx.exit(2)
+            return
+        if start > end:
+            err.print(f"[red]Error: --depart-window start ({bits[0]}) is after end ({bits[1]})[/red]")
+            ctx.exit(2)
+            return
+        parsed_depart_window = (bits[0], bits[1])
+    parsed_trip_length = _parse_trip_length(trip_length, err=err, ctx=ctx)
+    parsed_region: Optional[swoop.Region] = None
+    if region_name:
+        from swoop._regions import _airportsdata_available
+        if not _airportsdata_available():
+            err.print(
+                "[red]Error: --region requires the optional `airportsdata` "
+                "dependency.[/red] Install with: "
+                "[yellow]pip install airportsdata[/yellow] (or "
+                "[yellow]pip install swoop[validation][/yellow])."
+            )
+            ctx.exit(2)
+            return
+        parsed_region = swoop.Region(region_name.lower())
+
+    spinner = err.status("[bold]Searching deals...[/bold]") if (not quiet and output_format == "table") else nullcontext()
+    with spinner:
+        try:
+            result = swoop.deals(
+                origin_arg, cabin=cabin, max_stops=stops,
+                airlines=list(airlines) if airlines else None,
+                passengers=pax,
+                include_basic_economy=include_basic,
+                per_origin=per_origin,
+                depart_window=parsed_depart_window,
+                trip_length=parsed_trip_length,
+                destinations=list(dest_whitelist) if dest_whitelist else None,
+                exclude_destinations=list(dest_blacklist) if dest_blacklist else None,
+                region=parsed_region,
+                max_price=max_price,
+                min_discount_pct=min_discount,
+                transport=transport,
+            )
+        except ValueError as e:
+            err.print(f"[red]Error: {e}[/red]")
+            ctx.exit(2)
+        except SwoopError as e:
+            handle_rpc_error(e, err=err, ctx=ctx)
+
+    if not result.deals:
+        err.print(f"[yellow]No deals found from {origin}.[/yellow]")
+        ctx.exit(1)
+
+    if output_format == "table":
+        format_deals_table(result, cabin=cabin, no_color=no_color, limit=limit)
+    elif output_format == "json":
+        format_deals_json(result, cabin=cabin, limit=limit)
+    elif output_format == "csv":
+        format_deals_csv(result, limit=limit)
+    elif output_format == "brief":
+        format_deals_brief(result, limit=limit)
+
+
+@click.command("explore")
+@click.argument("origin", type=IATA_CODE)
+@click.option("-c", "--cabin", type=click.Choice(CABIN_CHOICES, case_sensitive=False),
+              default="economy", show_default=True, help="Cabin class.")
+@click.option("--one-way", is_flag=True, default=False, help="One-way trip (default: roundtrip).")
+@click.option("-n", "--nonstop", is_flag=True, default=False, help="Nonstop flights only.")
+@click.option("--max-stops", type=click.IntRange(0, 2), default=None, help="Max stops (0, 1, or 2).")
+@click.option("-p", "--passengers", type=int, default=1, show_default=True, help="Number of adults.")
+@click.option("--destination", "dest_whitelist", multiple=True,
+              help="Whitelist destination IATA. Repeatable. Client-side filter.")
+@click.option("--exclude-destination", "dest_blacklist", multiple=True,
+              help="Exclude destination IATA. Repeatable. Client-side filter.")
+@click.option("--region", "region_name", type=click.Choice(
+    ["north-america", "caribbean", "latin-america", "europe", "africa", "middle-east", "asia-pacific"],
+    case_sensitive=False), default=None,
+    help="Limit to a region. Requires airportsdata. Client-side filter.")
+@click.option("--trip-length", type=str, default=None,
+              help="Trip length range MIN-MAX nights (e.g. 5-10). Roundtrip only. Client-side filter.")
+@click.option("--country", type=str, default=None, help="Point-of-sale country code.")
+@click.option("--proxy", type=str, default=None, help="HTTP/SOCKS5 proxy URL.")
+@click.option("--timeout", type=int, default=90, show_default=True, help="HTTP timeout in seconds.")
+@click.option("--retries", type=int, default=2, show_default=True, help="Retries on rate limit.")
+@click.option("-l", "--limit", type=int, default=None, help="Max destinations to display.")
+@_output_options(["table", "json", "csv", "brief"])
+@click.pass_context
+def explore_cmd(
+    ctx, origin, cabin, one_way, nonstop, max_stops, passengers,
+    dest_whitelist, dest_blacklist, region_name, trip_length,
+    country, proxy, timeout, retries,
+    limit, output_format, no_color, quiet, verbose,
+):
+    """Discover destinations you could fly to from an airport.
+
+    \b
+    Examples:
+      swoop explore JFK
+      swoop explore JFK --one-way --region europe
+      swoop explore JFK -o json -q | jq '.destinations[0]'
+    """
+    from swoop.exceptions import SwoopError
+
+    from .formatters import (
+        format_explore_brief,
+        format_explore_csv,
+        format_explore_json,
+        format_explore_table,
+    )
+
+    import swoop
+
+    configure_verbose_logging(ctx, verbose)
+    quiet = resolve_quiet(quiet)
+    err = _err_console(no_color)
+
+    stops = 0 if nonstop else max_stops
+    pax = swoop.Passengers(adults=passengers)
+    transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, proxy=proxy)
+
+    parsed_trip_length = _parse_trip_length(trip_length, err=err, ctx=ctx)
+
+    region_value: Optional[swoop.Region] = None
+    if region_name:
+        from swoop._regions import _airportsdata_available
+        if not _airportsdata_available():
+            err.print(
+                "[red]Error: --region requires the optional `airportsdata` "
+                "dependency.[/red] Install with [yellow]pip install airportsdata[/yellow]."
+            )
+            ctx.exit(2)
+        region_value = swoop.Region(region_name.lower())
+
+    spinner = err.status("[bold]Exploring destinations...[/bold]") if (not quiet and output_format == "table") else nullcontext()
+    with spinner:
+        try:
+            # explore() applies the client-side discovery filters (and rejects
+            # --trip-length + --one-way) — the same logic library callers get.
+            result = swoop.explore(
+                origin, cabin=cabin, one_way=one_way, max_stops=stops,
+                passengers=pax,
+                destinations=list(dest_whitelist) or None,
+                exclude_destinations=list(dest_blacklist) or None,
+                region=region_value,
+                trip_length=parsed_trip_length,
+                transport=transport,
+            )
+        except ValueError as e:
+            err.print(f"[red]Error: {e}[/red]")
+            ctx.exit(2)
+        except SwoopError as e:
+            handle_rpc_error(e, err=err, ctx=ctx)
+
+    if not result.destinations:
+        err.print(f"[yellow]No destinations found from {origin}.[/yellow]")
+        ctx.exit(1)
+
+    if output_format == "table":
+        format_explore_table(result, cabin=cabin, no_color=no_color, limit=limit)
+    elif output_format == "json":
+        format_explore_json(result, cabin=cabin, limit=limit)
+    elif output_format == "csv":
+        format_explore_csv(result, limit=limit)
+    elif output_format == "brief":
+        format_explore_brief(result, limit=limit)

@@ -22,7 +22,7 @@ swoop calls Google Flights' internal `GetShoppingResults` and `GetBookingResults
 
 [Perch](https://perchtravel.com) uses swoop in production to monitor booked flights for price drops, saving users an average of $247 per trip.
 
-**[Landing page](https://ayushsaraswat.com/projects/swoop)** · **[How I built this](https://ayushsaraswat.com/writing/reverse-engineering-google-flights)**
+**[Landing Page](https://ayushsaraswat.com/projects/swoop)** · **[How I Built This](https://ayushsaraswat.com/writing/reverse-engineering-google-flights)**
 
 ---
 
@@ -66,7 +66,7 @@ swoop price --selector "$SELECTOR"
 ```
 
 <details>
-<summary>More CLI examples</summary>
+<summary>More CLI Examples</summary>
 
 ```bash
 # Roundtrip shorthand pricing
@@ -78,11 +78,34 @@ swoop price --leg JFK LAX 2026-06-15 DL2300 --leg LAX SFO 2026-06-18 UA544 --leg
 # CSV for spreadsheets
 swoop search JFK LAX 2026-06-15 -o csv -q > flights.csv
 
+# Price CSV (one row per booking option, with seller and booking_url)
+swoop price JFK LAX --depart 2026-06-15 DL2300 -o csv -q > fares.csv
+
 # Search JSON for piping
 swoop search JFK LAX 2026-06-15 -o json -q | jq '.results[0] | {selector, price, legs}'
 
 # Filter by airline and time window
 swoop search JFK LAX 2026-06-15 -a DL -a UA --depart-after 8 --depart-before 14
+
+# Surface RPC debug logging on stderr (URLs, response sizes, retries)
+swoop search JFK LAX 2026-06-15 --verbose
+
+# Discover deals from an airport
+swoop deals JFK
+
+# Multi-origin (NYC) — single call, mixed origins
+swoop deals JFK,LGA,EWR
+
+# Parallel per-origin fetch, deduped by trip identity
+swoop deals JFK,LGA,EWR --per-origin
+
+# Europe-only summer deals, 5-10 day trips, under $700, 40%+ off
+swoop deals JFK --region europe \
+    --depart-window 2026-06-01,2026-08-31 \
+    --trip-length 5-10 --max-price 700 --min-discount 40
+
+# Delta-only deals
+swoop deals JFK -a DL
 ```
 
 </details>
@@ -92,9 +115,24 @@ Run `swoop search --help` for all options.
 > [!TIP]
 > Search shows shopping totals for browsing. Use `--show-price-commands` for copy/paste `swoop price --selector ...` commands in human output, or use `selector` from JSON with `swoop price --selector ...` in scripts.
 
+### Shell Completion
+
+```bash
+# bash (~/.bashrc)
+eval "$(_SWOOP_COMPLETE=bash_source swoop)"
+
+# zsh (~/.zshrc)
+eval "$(_SWOOP_COMPLETE=zsh_source swoop)"
+
+# fish (~/.config/fish/config.fish)
+_SWOOP_COMPLETE=fish_source swoop | source
+```
+
+After reloading your shell, `swoop <TAB>`, `swoop search --<TAB>`, and `-o <TAB>` will autocomplete.
+
 ## Python API
 
-### One-way search
+### One-Way Search
 
 ```python
 from swoop import search
@@ -116,10 +154,12 @@ print(results.is_complete)
 
 `search()` and `search_legs()` return shopping totals. Use `check_price()`, `price_legs()`, or `price_selector()` when you need the bookable fare for one chosen itinerary.
 
-<details>
-<summary>More examples</summary>
+Each price-check call costs ~2 RPCs (one search, one booking lookup) — including one-way trips, so `PriceResult.booking_options` is populated and `booking_url` is available. For high-volume scoring of many fares, expect rate-limit pressure to scale accordingly; increase `retries` or pace your calls.
 
-### Price check for a specific flight
+<details>
+<summary>More Examples</summary>
+
+### Price Check for a Specific Flight
 
 ```python
 from swoop import check_price
@@ -138,7 +178,7 @@ if result:
         print(f"  {leg.flight_summary} {leg.origin}->{leg.destination} ({leg.selection})")
 ```
 
-### Price a chosen search result by selector
+### Price a Chosen Search Result by Selector
 
 ```python
 from swoop import price_selector, search
@@ -151,7 +191,7 @@ if price:
     print(f"${price.price} — {price.fare_brand}")
 ```
 
-### Leg-based search and pricing
+### Leg-Based Search and Pricing
 
 ```python
 from swoop import SearchLeg, SelectedLeg, price_legs, search_legs
@@ -176,7 +216,7 @@ result = price_legs([
 ])
 ```
 
-### Roundtrip search
+### Roundtrip Search
 
 ```python
 results = search("SFO", "JFK", "2026-06-15", return_date="2026-06-22")
@@ -184,7 +224,7 @@ for option in results.results:
     print(option.price)  # roundtrip total
 ```
 
-### Cabin class and filters
+### Cabin Class and Filters
 
 ```python
 from swoop import search, SORT_CHEAPEST
@@ -200,7 +240,7 @@ results = search(
 )
 ```
 
-### Booking details (fare options)
+### Booking Details (Fare Options)
 
 ```python
 from swoop import search, get_booking_results
@@ -213,15 +253,140 @@ itinerary = option.legs[0].itinerary
 options = get_booking_results(itinerary)
 
 for opt in options:
-    print(f"${opt.price} — {opt.brand_label} ({opt.fare_family})")
+    label = opt.seller_name or "airline-direct"
+    print(f"${opt.price} — {opt.brand_label} ({opt.fare_family}) via {label}")
+    if opt.booking_url:
+        print(f"  book at: {opt.booking_url}")
 ```
+
+Each `BookingOption` is a booking *channel*, not just a fare tier: the
+operating airline (`is_airline_direct`) plus any OTAs Google offers (Expedia,
+FlightHub, …), each with its own `seller_code` and `booking_url`. If every
+option shares one seller, the itinerary is *either* genuinely airline-direct
+*or* its OTAs are gated behind Google's session-trust signals (signed-in
+account, residential IP, a BotGuard request signature) that swoop does not
+send. swoop returns what an unauthenticated client sees, which is the same
+list a signed-out browser gets — so one seller does not always mean "no OTAs
+exist." See
+[`examples/booking_options.py`](examples/booking_options.py) for splitting
+channels and where OTAs show up.
+
+### Deals Discovery
+
+`deals()` is the third primitive: instead of "what flights from A to B?"
+(`search()`) or "how much for this exact flight?" (`check_price()`),
+it answers **"where's cheap from here right now?"**
+
+```python
+from swoop import deals, search_deal, price_deal, Region
+
+# Top 30 deals from JFK (excluding basic economy by default)
+result = deals("JFK")
+for deal in result.deals[:5]:
+    print(f"{deal.destination_city:25s} ${deal.price}  {deal.discount_pct}% off")
+
+# Filter by region, budget, trip length, discount
+result = deals(
+    "JFK",
+    region=Region.EUROPE,
+    max_price=700,
+    trip_length=(5, 10),
+    min_discount_pct=40,
+    depart_window=("2026-06-01", "2026-08-31"),
+)
+
+# Multi-origin (NYC). Default: one RPC call. per_origin=True parallelizes
+# and merges by fingerprint (cheaper variant wins on collision).
+nyc = deals(["JFK", "LGA", "EWR"], per_origin=True)
+
+# Bridge to swoop's existing pricing flow — no field-shuffling.
+top = nyc.deals[0]
+itineraries = search_deal(top)            # search() with the deal's route + dates + carriers
+bookable = price_deal(top)                # cheapest matching itinerary, priced
+```
+
+Deals discovery is **roundtrip-only** — that's an upstream Google
+Flights product constraint, not a swoop limitation. The server ignores
+date and time-window slots in the payload; swoop applies those filters
+client-side over the 30 deals returned. For one-way exploration, use
+`search()` with an explicit destination.
+
+### Watching Deals Over Time
+
+```python
+from swoop import deals, watch_deals, Region
+
+# First run: every deal goes into diff.new and the cache is created.
+# Subsequent runs: diff.new / diff.gone / diff.price_changes / diff.unchanged.
+result = deals("JFK", region=Region.EUROPE, max_price=700)
+diff = watch_deals(result, cache_path=".swoop-deals-cache.json")
+
+for change in diff.price_changes:
+    if change.delta < -50:          # $50+ drop from prior run
+        d = change.current
+        print(f"Price drop! {d.origin}->{d.destination}: "
+              f"${change.prior.price} -> ${d.price}")
+
+for new_deal in diff.new:
+    print(f"New deal: {new_deal.destination_city} ${new_deal.price}")
+```
+
+`Deal.fingerprint` (origin + destination + dates + sorted airlines)
+identifies "the same trip" across runs — a price drop on the same trip
+shows up as a `PriceChange` rather than a new+gone pair.
+`examples/deals_watcher.py` is a runnable CLI version.
 
 </details>
 
 > [!TIP]
 > Google rate-limits aggressively. All RPC functions default to `retries=2` with exponential backoff and jitter. Increase to `retries=3` for extra resilience.
 
-## How it works
+### Destination Discovery (explore)
+
+`explore()` is the fourth primitive. Where `search()` answers "what flights from
+A to B?", `check_price()` answers "how much for this exact flight?", and
+`deals()` answers "where's cheap right now?", `explore()` answers
+**"where could I go from here?"** — destination inspiration with images,
+coordinates, and Google's suggested dates, one-way or roundtrip.
+
+```python
+from swoop import explore, price_explore, price_explore_all, Region
+
+# Destinations you could fly to from JFK (roundtrip; one_way=True for one-way).
+# Narrow client-side with the same filters deals() exposes:
+result = explore("JFK", region=Region.EUROPE, trip_length=(5, 10))
+for d in result.destinations[:5]:
+    print(f"{d.destination_name:20} {d.destination}  {d.departure_date}")
+
+# explore() is metadata-only (no price). Price a chosen destination on demand:
+priced = price_explore(result.destinations[0])
+if priced:
+    print(f"${priced.price}")
+
+# Or price a whole page of destinations concurrently (order-preserving;
+# None where a destination can't be priced):
+prices = price_explore_all(result.destinations[:10])
+```
+
+> [!NOTE]
+> The Explore RPC returns **no price** — it is a discovery/inspiration tool, not
+> a pricing one. Use `price_explore()` (or `price_explore_all()` to price many
+> in parallel) to price chosen destinations, or `deals()` for priced bargains.
+> It supports one-way and roundtrip; the result set is geographic-scope-driven
+> rather than a fixed count. The `destinations`, `exclude_destinations`,
+> `region`, and `trip_length` filters narrow the set client-side (`trip_length`
+> is roundtrip-only).
+
+CLI: `swoop explore JFK` (add `--one-way`, `--region europe`, `--trip-length 5-10`, `--destination LIS`, `-o json -q | jq`).
+
+### Runnable Examples
+
+Real-world patterns are in [`examples/`](examples/):
+
+- [`examples/price_drop_watcher.py`](examples/price_drop_watcher.py) — Watch a known flight for price drops on a schedule (the pattern Perch uses to save users ~$247/trip).
+- [`examples/multi_city_finder.py`](examples/multi_city_finder.py) — Multi-city / open-jaw search with beam-search tuning knobs.
+
+## How It Works
 
 swoop reverse-engineers the `FlightsFrontendService` RPC interface that powers Google Flights. Search parameters are encoded as nested JSON arrays matching Google's internal protobuf schema, then sent as HTTP POST requests. The HTTP client uses TLS fingerprint impersonation (via [primp](https://github.com/deedy5/primp)) so requests are indistinguishable from a real Chrome session.
 
@@ -244,10 +409,10 @@ Responses arrive as deeply nested list structures, no field names, just position
                                                                           └──────────────────┘
 ```
 
-For the full reverse-engineering story (744 lines of handmade schema, binary protobuf decoding, cabin class debugging), read **[How I built this](https://ayushsaraswat.com/writing/reverse-engineering-google-flights)**.
+For the full reverse-engineering story (744 lines of handmade schema, binary protobuf decoding, cabin class debugging), read **[How I Built This](https://ayushsaraswat.com/writing/reverse-engineering-google-flights)**.
 
 <details>
-<summary>API reference</summary>
+<summary>API Reference</summary>
 
 ### `search(origin, destination, date, **kwargs)`
 
@@ -318,11 +483,11 @@ Look up the current bookable fare for a specific flight. Optimized for the "what
 | `country` | `str \| None` | `None` | Two-letter country code for point of sale |
 | `proxy` | `str \| None` | `None` | Proxy URL for routing requests |
 
-Returns `PriceResult | None`. `PriceResult` has `price`, `fare_brand`, `is_basic_economy`, `booking_options`, `itinerary`, `resolved_legs`, `rpc_calls`.
+Returns `PriceResult | None`. `PriceResult` has `price`, `currency`, `fare_brand`, `is_basic_economy`, `is_estimate`, `booking_options`, `itinerary`, `resolved_legs`, `rpc_calls`.
 
 ### `get_booking_results(itinerary_or_token, **kwargs)`
 
-Get fare options for a specific itinerary. Pass an `Itinerary` object directly, or a booking token string with explicit `origin`, `destination`, `date`, and `selected_legs`. Returns `list[BookingOption]` with `price`, `brand_label`, `brand_code`, `fare_family`, etc.
+Get fare options for a specific itinerary. Pass an `Itinerary` object directly, or a booking token string with explicit `origin`, `destination`, `date`, and `selected_legs`. Returns `list[BookingOption]` with `price`, `brand_label`, `brand_code`, `is_basic`, `fare_family`, `rebookability_signal`, plus seller fields `seller_name`, `seller_code`, `booking_url`, `logo_url`, and `is_airline_direct` for routing users to the actual booking page.
 
 ### `set_country(country_code)`
 
@@ -332,9 +497,9 @@ Set the default country code for all subsequent requests. Controls point of sale
 
 Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 
-### Result types
+### Result Types
 
-- **`PriceResult`** — `price: int`, `currency: str | None`, `fare_brand: str | None`, `is_basic_economy: bool`, `booking_options: list[BookingOption]`, `itinerary: Itinerary | None`, `resolved_legs: list[ResolvedLeg]`, `rpc_calls: int`
+- **`PriceResult`** — `price: int`, `currency: str | None`, `fare_brand: str | None`, `is_basic_economy: bool`, `is_estimate: bool`, `booking_options: list[BookingOption]`, `itinerary: Itinerary | None`, `resolved_legs: list[ResolvedLeg]`, `rpc_calls: int`
 - **`ResolvedLeg`** — `flight_summary: str`, `origin: str`, `destination: str`, `date: str`, `itinerary: Itinerary | None`, `selection: str`
 - **`SelectedLeg`** — `flight_number: str`, `origin: str`, `destination: str`, `date: str`
 - **`SearchLeg`** — `date: str`, `from_airport: str`, `to_airport: str`, `max_stops: int | None`, `airlines: list[str] | None`
@@ -357,11 +522,15 @@ Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 | `SORT_ARRIVAL_TIME` | `4` | By arrival time |
 | `SORT_DURATION` | `5` | Shortest first |
 
-### Error handling
+### Error Handling
 
-All exceptions inherit from `SwoopError`. Catch `SwoopRateLimitError` for HTTP 429, `SwoopHTTPError` for other HTTP failures, and `SwoopParseError` for response decoding issues.
+All exceptions inherit from `SwoopError`. Catch `SwoopRateLimitError` for HTTP 429, `SwoopHTTPError` for other HTTP failures, `SwoopParseError` for response decoding issues, and `SwoopUpstreamError` for a structured upstream rejection (Google answers HTTP 200 with a gRPC `ErrorResponse` envelope) — distinct from a genuinely empty result, which returns empty rather than raising. On a priced result, `PriceResult.is_estimate` is `True` when the price is a search-derived shopping estimate rather than a confirmed bookable fare.
 
 </details>
+
+## Roadmap
+
+swoop is flights-forward. Adjacent Google Travel surfaces (e.g. hotels) ship when there's demand and a maintainer — **[vote on what's next →](https://github.com/saraswatayu/swoop/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap+sort%3Areactions-%2B1-desc)**.
 
 ## Contributing
 

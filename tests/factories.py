@@ -152,6 +152,25 @@ def encode_rpc_outer(inner: object) -> str:
     return ")]}'" + json.dumps([["wrb.fr", None, json.dumps(inner)]])
 
 
+_ERROR_TYPE_URL = "type.googleapis.com/travel.frontend.flights.ErrorResponse"
+
+
+def make_error_frame(
+    grpc_code: int = 13, type_url: str = _ERROR_TYPE_URL
+) -> list:
+    """A ``wrb.fr`` ErrorResponse envelope frame (HTTP 200, request rejected).
+
+    Mirrors what Google returns when it rejects an RPC: a null result payload
+    at index 2 and a ``[grpc_code, null, [[type_url, ...]]]`` block at index 5.
+    """
+    return ["wrb.fr", None, None, None, None, [grpc_code, None, [[type_url, [[None]]]]]]
+
+
+def make_error_response(grpc_code: int = 13) -> str:
+    """A full RPC response string carrying a single ErrorResponse envelope."""
+    return ")]}'" + json.dumps([make_error_frame(grpc_code)])
+
+
 def make_brand_block(code: str = "DELTA MAIN CLASSIC", label: str = "Delta Main Classic") -> list:
     """Build a brand block for booking options."""
     block = [None] * 22
@@ -174,11 +193,13 @@ def make_booking_option(
     seller_code: str | None = None,
     seller_name: str | None = None,
     logo_code: str | None = None,
+    is_airline_direct: bool = False,
     booking_url_token: str | None = None,
 ) -> list:
     """Build a raw booking option list.
 
     Pass *seller_code* / *seller_name* to populate opt[1] (seller identity).
+    Pass *is_airline_direct* to set the opt[1][0][3] boolean.
     Pass *booking_url_token* to populate opt[5] (redirect URL).
     """
     option = [None] * 25
@@ -188,7 +209,7 @@ def make_booking_option(
     if brand_code is not None and brand_label is not None:
         option[21] = make_brand_block(brand_code, brand_label)
     if seller_code is not None or seller_name is not None:
-        option[1] = [[seller_code or "", seller_name or "", logo_code, False]]
+        option[1] = [[seller_code or "", seller_name or "", logo_code, is_airline_direct]]
     if booking_url_token is not None:
         option[5] = [
             "www.example.com/...",

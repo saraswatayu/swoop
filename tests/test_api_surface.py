@@ -10,7 +10,7 @@ from dataclasses import fields
 import pytest
 
 import swoop
-from swoop import Passengers, PriceResult, ResolvedLeg, SearchLeg, SearchResult, SelectedLeg, TransportConfig, TripLeg, TripOption
+from swoop import Deal, DealsDiff, DealsResult, ExploreDestination, ExploreResult, Passengers, PriceChange, PriceResult, ResolvedLeg, SearchLeg, SearchResult, SelectedLeg, TransportConfig, TripLeg, TripOption
 from swoop.decoder import (
     BookingOption,
     CarbonEmissions,
@@ -28,6 +28,7 @@ from swoop.exceptions import (
     SwoopHTTPError,
     SwoopParseError,
     SwoopRateLimitError,
+    SwoopUpstreamError,
 )
 
 
@@ -41,6 +42,14 @@ class TestFrozenExports:
         "check_price",
         "price_selector",
         "price_legs",
+        "deals",
+        "search_deal",
+        "price_deal",
+        "watch_deals",
+        "diff_deals",
+        "explore",
+        "price_explore",
+        "price_explore_all",
         "get_booking_results",
         "search_raw",
         "set_country",
@@ -49,6 +58,13 @@ class TestFrozenExports:
         "itinerary_matches_flight",
         # Types
         "CabinClass",
+        "Deal",
+        "DealsDiff",
+        "DealsResult",
+        "ExploreDestination",
+        "ExploreResult",
+        "PriceChange",
+        "Region",
         "Passengers",
         "TransportConfig",
         "PriceResult",
@@ -73,6 +89,7 @@ class TestFrozenExports:
         "SwoopHTTPError",
         "SwoopParseError",
         "SwoopRateLimitError",
+        "SwoopUpstreamError",
         # Constants
         "SORT_TOP",
         "SORT_CHEAPEST",
@@ -102,6 +119,68 @@ class TestFrozenExports:
     def test_all_exports_importable(self):
         for name in swoop.__all__:
             assert hasattr(swoop, name), f"swoop.__all__ lists {name!r} but it's not importable"
+
+    def test_dir_returns_sorted_all(self):
+        """`dir(swoop)` is what tab completion shows; PEP 562 `__dir__`
+        guarantees the perceived public surface equals ``__all__``."""
+        assert dir(swoop) == sorted(swoop.__all__)
+
+    def test_dir_excludes_known_internals(self):
+        """The previous test would still pass if ``__dir__`` were
+        accidentally removed (it would degrade to listing every name
+        in ``swoop.__dict__``, which is a superset of ``__all__``, so
+        the sorted-equality check would just fail with a long list and
+        no signal about what regressed). Pin a handful of internal
+        names that exist in the module dict but MUST stay out of
+        ``dir()`` so tab completion doesn't surface them.
+
+        These are accessible via ``swoop.X`` for legitimate internal
+        callers (and were intentionally kept reachable when ``__dir__``
+        replaced the older ``globals().pop`` approach), but they have
+        no place on the perceived public surface.
+        """
+        known_internals = [
+            # standard-library imports that escaped
+            "logging",
+            "logger",
+            # private validators
+            "validate_iata_code",
+            "validate_date",
+            "validate_search_params",
+            # internal selection helpers
+            "search_trip_options",
+            "price_trip_selector",
+            "build_request_legs_from_selected",
+            # internal submodules
+            "rpc",
+            "decoder",
+            "builders",
+        ]
+        # Sanity: every name in this allowlist must actually be reachable
+        # via ``swoop.X``. If one disappears, the test should be updated,
+        # not silently passed because the membership check became vacuous.
+        for name in known_internals:
+            assert hasattr(swoop, name), (
+                f"{name!r} is in the internals allowlist but isn't reachable "
+                "via swoop.X — remove it from the allowlist or restore the import."
+            )
+        visible = set(dir(swoop))
+        exposed = [name for name in known_internals if name in visible]
+        assert exposed == [], (
+            f"dir(swoop) exposes internals: {exposed}. Tab completion now "
+            "surfaces these to users. Either add them to swoop.__all__ if "
+            "they're intentionally public, or fix __dir__ (PEP 562) so the "
+            "perceived surface stays curated."
+        )
+
+    def test_submodules_still_importable(self):
+        """Hiding submodule attributes must not break `from swoop.X import Y`."""
+        from swoop.decoder import BookingOption as _BookingOption
+        from swoop.builders import CabinClass as _CabinClass
+        from swoop.rpc import search_raw as _search_raw
+        from swoop.exceptions import SwoopError as _SwoopError
+        from swoop.models import Passengers as _Passengers
+        assert all([_BookingOption, _CabinClass, _search_raw, _SwoopError, _Passengers])
 
 
 class TestFrozenDataclassFields:
@@ -154,6 +233,7 @@ class TestFrozenDataclassFields:
             "price", "brand_label", "brand_code",
             "is_basic", "fare_family", "rebookability_signal",
             "seller_name", "seller_code", "booking_url", "logo_url",
+            "is_airline_direct",
         }
         actual = {
             field.name
@@ -197,7 +277,7 @@ class TestFrozenDataclassFields:
         assert self._field_names(PriceRange) == expected
 
     def test_price_result_fields(self):
-        expected = {"price", "currency", "fare_brand", "is_basic_economy", "booking_options", "itinerary", "resolved_legs", "rpc_calls"}
+        expected = {"price", "currency", "fare_brand", "is_basic_economy", "is_estimate", "booking_options", "itinerary", "resolved_legs", "rpc_calls"}
         assert self._field_names(PriceResult) == expected
 
     def test_resolved_leg_fields(self):
@@ -219,6 +299,43 @@ class TestFrozenDataclassFields:
     def test_trip_option_fields(self):
         expected = {"selector", "price", "currency", "legs"}
         assert self._field_names(TripOption) == expected
+
+    def test_deal_fields(self):
+        expected = {
+            "origin", "destination", "destination_city", "destination_country",
+            "departure_date", "return_date", "price", "typical_price",
+            "discount_pct", "airlines", "airline_names",
+            "duration_minutes", "stops", "trip_days", "destination_region",
+            "currency", "booking_url",
+            "query_cabin", "query_adults", "query_include_basic_economy",
+        }
+        assert self._field_names(Deal) == expected
+
+    def test_deals_result_fields(self):
+        expected = {"deals", "origin", "partial"}
+        assert self._field_names(DealsResult) == expected
+
+    def test_deals_result_currency_property(self):
+        dr = DealsResult()
+        assert dr.currency is None
+
+    def test_explore_destination_fields(self):
+        expected = {
+            "origin", "destination", "destination_name", "destination_country",
+            "place_id", "latitude", "longitude",
+            "departure_date", "return_date",
+            "image_url", "secondary_image_url", "drive_minutes",
+            "query_cabin", "query_adults", "query_children",
+            "query_infants_in_seat", "query_infants_on_lap", "query_max_stops",
+        }
+        assert self._field_names(ExploreDestination) == expected
+
+    def test_explore_result_fields(self):
+        expected = {
+            "destinations", "origin", "origin_name", "origin_place_id",
+            "origin_latitude", "origin_longitude",
+        }
+        assert self._field_names(ExploreResult) == expected
 
 
 class TestSearchSignature:
@@ -294,6 +411,37 @@ class TestSearchSignature:
         expected = ["selector", "transport"]
         assert param_names == expected
 
+    def test_deals_params(self):
+        sig = inspect.signature(swoop.deals)
+        param_names = list(sig.parameters.keys())
+        expected = [
+            "origin",
+            # Native RPC filters
+            "cabin", "max_stops", "airlines", "passengers", "include_basic_economy",
+            "per_origin",
+            # Client-side filters
+            "depart_window", "trip_length", "destinations", "exclude_destinations",
+            "region", "max_price", "min_discount_pct",
+            # Transport
+            "transport",
+        ]
+        assert param_names == expected
+
+    def test_explore_params(self):
+        sig = inspect.signature(swoop.explore)
+        param_names = list(sig.parameters.keys())
+        expected = [
+            "origin", "cabin", "one_way", "max_stops", "passengers",
+            "destinations", "exclude_destinations", "region", "trip_length",
+            "transport",
+        ]
+        assert param_names == expected
+
+    def test_price_explore_params(self):
+        sig = inspect.signature(swoop.price_explore)
+        param_names = list(sig.parameters.keys())
+        assert param_names == ["destination", "transport"]
+
 
 class TestFrozenDefaults:
     """Verify critical default values haven't drifted."""
@@ -344,6 +492,13 @@ class TestExceptionHierarchy:
         assert issubclass(SwoopHTTPError, SwoopError)
         assert issubclass(SwoopParseError, SwoopError)
         assert issubclass(SwoopRateLimitError, SwoopError)
+        assert issubclass(SwoopUpstreamError, SwoopError)
+
+    def test_upstream_error_carries_grpc_code(self):
+        err = SwoopUpstreamError(13, type_url="type.googleapis.com/x.ErrorResponse")
+        assert err.grpc_code == 13
+        assert err.type_url == "type.googleapis.com/x.ErrorResponse"
+        assert "13 INTERNAL" in str(err)
 
     def test_rate_limit_is_http_error(self):
         assert issubclass(SwoopRateLimitError, SwoopHTTPError)
@@ -357,7 +512,7 @@ class TestExceptionHierarchy:
         assert err.status_code == 429
 
     def test_all_inherit_from_exception(self):
-        for cls in (SwoopError, SwoopHTTPError, SwoopParseError, SwoopRateLimitError):
+        for cls in (SwoopError, SwoopHTTPError, SwoopParseError, SwoopRateLimitError, SwoopUpstreamError):
             assert issubclass(cls, Exception)
 
 

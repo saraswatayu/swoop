@@ -12,7 +12,7 @@ from typing import Any, Optional
 from .builders import CabinClass
 from ._validate import parse_flight_number
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
-from .exceptions import SwoopHTTPError, SwoopParseError
+from .exceptions import SwoopError, SwoopUpstreamError
 from .models import Passengers, PriceResult, ResolvedLeg, SearchResult, TransportConfig, TripLeg, TripOption
 from .rpc import (
     SORT_DEPARTURE_TIME,
@@ -348,8 +348,13 @@ def search_trip_options(
     started_at = time.monotonic()
     is_complete = len(first_candidates) <= beam_width
     prefixes = [[itinerary] for itinerary in first_candidates[:beam_width]]
+    # Remember the last staged upstream rejection. A single bad branch degrades
+    # gracefully (below), but if the beam collapses to zero results entirely it
+    # was an outage, not "no such trip" — surface it rather than returning an
+    # empty SearchResult the CLI would render as "No flights found".
+    upstream_error: Optional[SwoopUpstreamError] = None
 
-    for stage_index in range(1, len(request_legs)):
+    for _ in range(1, len(request_legs)):
         next_prefixes: list[list[Itinerary]] = []
         if not prefixes:
             break
@@ -365,15 +370,26 @@ def search_trip_options(
                 continue
 
             staged_legs = _with_selected_prefix(request_legs, selected_payloads)
-            stage_result = _search_from_legs(
-                staged_legs,
-                cabin=cabin,
-                passengers=passengers,
-                sort=sort,
-                transport=transport,
-                exclude_basic_economy=exclude_basic,
-                retain_raw=False,
-            )
+            try:
+                stage_result = _search_from_legs(
+                    staged_legs,
+                    cabin=cabin,
+                    passengers=passengers,
+                    sort=sort,
+                    transport=transport,
+                    exclude_basic_economy=exclude_basic,
+                    retain_raw=False,
+                )
+            except SwoopUpstreamError as exc:
+                # A transient upstream rejection on one beam branch must not
+                # sink the whole multi-city search. Before SwoopUpstreamError
+                # existed this path returned None and was absorbed here as an
+                # empty stage; preserve that graceful degradation and just mark
+                # the result incomplete. The first pass (no prefix yet) still
+                # raises, since a rejected first call means no results at all.
+                upstream_error = exc
+                is_complete = False
+                continue
             stage_candidates = _iter_raw_itineraries(stage_result)
             if not stage_candidates:
                 continue
@@ -405,6 +421,10 @@ def search_trip_options(
         )
         for prefix in prefixes[:max_results]
     ]
+    if not options and upstream_error is not None:
+        # Every beam branch was rejected upstream — this is an outage, not an
+        # empty itinerary set. Surface it instead of an empty SearchResult.
+        raise upstream_error
     result = SearchResult(results=options, price_range=None, is_complete=is_complete)
 
     return result
@@ -489,29 +509,26 @@ def price_selected_trip(
 
     final_itinerary = itineraries[-1]
     base_price = final_itinerary.price
-    if len(itineraries) == 1:
-        if base_price is None or base_price <= 0:
-            return None
-        return PriceResult(
-            price=base_price,
-            currency=final_itinerary.currency,
-            itinerary=final_itinerary,
-            resolved_legs=resolved_legs,
-            rpc_calls=rpc_calls,
-        )
-
-    try:
-        booking_options = fetch_trip_booking_options(
-            request_legs,
-            itineraries,
-            cabin=cabin,
-            passengers=passengers,
-            transport=transport,
-        )
-        rpc_calls += 1
-    except (SwoopHTTPError, SwoopParseError) as exc:
-        logger.debug("Trip booking lookup failed: %s", exc)
-        booking_options = []
+    booking_options = []
+    selected_payloads = _selected_payloads_for_itineraries(itineraries)
+    if selected_payloads is not None and final_itinerary.booking_token:
+        try:
+            booking_options = fetch_trip_booking_options(
+                request_legs,
+                itineraries,
+                cabin=cabin,
+                passengers=passengers,
+                transport=transport,
+            )
+            rpc_calls += 1
+        except SwoopUpstreamError:
+            # A Google outage during the bookable-price lookup must surface, not
+            # silently fall back to the unverified search estimate — the price
+            # docstrings promise SwoopUpstreamError. Other booking failures
+            # (parse, transient HTTP) stay best-effort and degrade to base_price.
+            raise
+        except SwoopError as exc:
+            logger.debug("Trip booking lookup failed: %s", exc)
 
     if booking_options:
         eligible = _eligible_booking_options(
@@ -526,6 +543,7 @@ def price_selected_trip(
                 currency=final_itinerary.currency,
                 fare_brand=best_option.brand_label or best_option.brand_code or None,
                 is_basic_economy=best_option.is_basic,
+                is_estimate=False,  # price came from a real booking option
                 booking_options=booking_options,
                 itinerary=final_itinerary,
                 resolved_legs=resolved_legs,
@@ -535,9 +553,12 @@ def price_selected_trip(
     if base_price is None or base_price <= 0:
         return None
 
+    # No eligible booking option (lookup skipped, degraded, or none in cabin):
+    # the price is the search-derived shopping estimate, not a confirmed fare.
     return PriceResult(
         price=base_price,
         currency=final_itinerary.currency,
+        is_estimate=True,
         booking_options=booking_options,
         itinerary=final_itinerary,
         resolved_legs=resolved_legs,
@@ -558,7 +579,7 @@ def resolve_selected_trip(
     selections: list[str] = []
     rpc_calls = 0
 
-    for index, requested_flight in enumerate(requested_flights):
+    for requested_flight in requested_flights:
         selected_payloads = _selected_payloads_for_itineraries(resolved)
         if resolved and selected_payloads is None:
             return [], [], rpc_calls
@@ -627,9 +648,11 @@ def build_request_legs_from_selected(
 ) -> list[dict[str, Any]]:
     request_legs: list[dict[str, Any]] = []
     for index, leg in enumerate(legs):
-        airlines = None
-        if carrier_filters and carrier_filters[index] is not None:
-            airlines = [carrier_filters[index]]
+        airlines: Optional[list[str]] = None
+        if carrier_filters:
+            filter_val = carrier_filters[index]
+            if filter_val is not None:
+                airlines = [filter_val]
         request_legs.append(
             _normalize_rpc_leg(
                 leg.origin,

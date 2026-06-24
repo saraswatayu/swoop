@@ -15,8 +15,11 @@ import urllib.parse
 
 import pytest
 
+import swoop
 import swoop._booking as _booking
 import swoop.rpc as rpc
+from swoop._booking import _extract_booking_url, _extract_seller
+from swoop.decoder import BookingOption, detect_error_envelope
 from swoop.rpc import (
     _build_booking_f_req,
     _build_filters_from_legs,
@@ -33,6 +36,7 @@ from tests.factories import (
     encode_rpc_outer,
     make_brand_block,
     make_booking_option,
+    make_error_frame,
     make_price_block,
     FakeHTTPResponse,
 )
@@ -702,6 +706,123 @@ def test_extract_booking_payload_and_rpc_parsers(monkeypatch) -> None:
         rpc._parse_rpc_response(bad_inner_json)
 
 
+# The exact ErrorResponse body Google returned during the 2026-06-11 outage
+# (issue #30): HTTP 200, no payload at [0][2], a gRPC 13 (INTERNAL) error block
+# at [0][5] referencing travel.frontend.flights.ErrorResponse.
+_SHOPPING_ERROR_RESPONSE = (
+    ")]}'\n\n"
+    + json.dumps(
+        [
+            [
+                "wrb.fr", None, None, None, None,
+                [
+                    13, None,
+                    [
+                        [
+                            "type.googleapis.com/travel.frontend.flights.ErrorResponse",
+                            [[None, [[1781231390777253, 99197463, 3005791615], None, None, None, None, [[0]]], 0, "Hm8raqW4L5fEpt8P__qimQs", "HfM91MiaVuJkABZsRgBG"], 0],
+                        ]
+                    ],
+                ],
+            ],
+            ["di", 198],
+            ["af.httprm", 198, "-5465642232923047722", 16],
+        ]
+    )
+)
+
+
+def test_parse_rpc_response_raises_on_error_envelope() -> None:
+    with pytest.raises(rpc.SwoopUpstreamError) as excinfo:
+        rpc._parse_rpc_response(_SHOPPING_ERROR_RESPONSE)
+    err = excinfo.value
+    assert err.grpc_code == 13
+    assert err.type_url == "type.googleapis.com/travel.frontend.flights.ErrorResponse"
+    # The message should name the gRPC status so an outage reads clearly.
+    assert "13 INTERNAL" in str(err)
+    assert "upstream error" in str(err).lower()
+
+
+def test_detect_error_envelope_detection() -> None:
+    # Success frame: payload at index 2, no error block.
+    assert detect_error_envelope(["wrb.fr", None, "{...}"]) is None
+    # Genuinely-empty frame: null payload but no error envelope -> not an error.
+    assert detect_error_envelope(["wrb.fr", None, None]) is None
+    # Error frame: gRPC code + ErrorResponse type url.
+    assert detect_error_envelope(make_error_frame()) == (
+        13, "type.googleapis.com/travel.frontend.flights.ErrorResponse"
+    )
+    # Non-list input is tolerated.
+    assert detect_error_envelope(None) is None
+
+
+def test_detect_error_envelope_hardening() -> None:
+    # gRPC code 0 (OK) is success, never an error -> not detected.
+    assert detect_error_envelope(make_error_frame(grpc_code=0)) is None
+    # bool is an int subclass; a True/False leading value must not be read as a
+    # gRPC code.
+    assert detect_error_envelope(make_error_frame(grpc_code=True)) is None
+    # A type url that merely CONTAINS the substring (no ".ErrorResponse" suffix)
+    # must not false-positive.
+    assert detect_error_envelope(
+        make_error_frame(type_url="type.googleapis.com/x.NotAnErrorResponseReally")
+    ) is None
+
+
+def test_empty_result_still_returns_none_not_error() -> None:
+    # A null payload that is NOT an error envelope must stay a quiet None,
+    # so "no flights found" never masquerades as an upstream outage.
+    empty = ")]}'" + json.dumps([["wrb.fr", None, None]])
+    assert rpc._parse_rpc_response(empty) is None
+
+
+def test_parse_rpc_response_scans_all_frames_for_envelope() -> None:
+    # outer[0] is a benign no-payload frame; the error envelope sits in a later
+    # frame. Detection must scan every frame (like deals/explore), not just
+    # outer[0], so an envelope can't slip through as an empty result.
+    text = ")]}'" + json.dumps([["wrb.fr", None, None], make_error_frame()])
+    with pytest.raises(rpc.SwoopUpstreamError) as excinfo:
+        rpc._parse_rpc_response(text)
+    assert excinfo.value.grpc_code == 13
+
+
+def test_parse_rpc_response_detects_envelope_when_first_frame_malformed() -> None:
+    # outer[0] is too short to index at [2] (a leading ["di", 198] metadata
+    # frame, or a truncated wrb.fr) so frame[2] raises IndexError. The error
+    # envelope sits in a later frame. The exception branch must still scan every
+    # frame — otherwise a reordered rejection slips through as a silent None on
+    # the highest-traffic shopping endpoint, the exact bug this branch fixes.
+    short_first = ")]}'" + json.dumps([["di", 198], make_error_frame()])
+    with pytest.raises(rpc.SwoopUpstreamError) as excinfo:
+        rpc._parse_rpc_response(short_first)
+    assert excinfo.value.grpc_code == 13
+
+    # A non-subscriptable first frame (frame[2] raises TypeError) is handled too.
+    non_sub_first = ")]}'" + json.dumps(["x", make_error_frame()])
+    with pytest.raises(rpc.SwoopUpstreamError):
+        rpc._parse_rpc_response(non_sub_first)
+
+    # And a genuinely malformed-but-not-an-error response still returns None.
+    benign = ")]}'" + json.dumps([["di", 198], ["af.httprm", 198, "-1", 16]])
+    assert rpc._parse_rpc_response(benign) is None
+
+
+def test_public_search_raises_upstream_error_end_to_end(monkeypatch) -> None:
+    # The PR's headline contract lives in the public search() docstring, but
+    # every other test exercises the private _parse_rpc_response directly. Pin
+    # the full path search() -> search_trip_options -> _search_from_legs so a
+    # regression that swallows the error (e.g. an `if result is None` guard
+    # absorbing it) can't slip through unnoticed.
+    class _FakeResponse:
+        text = _SHOPPING_ERROR_RESPONSE
+
+    monkeypatch.setattr(rpc, "_http_post", lambda *args, **kwargs: _FakeResponse())
+
+    with pytest.raises(rpc.SwoopUpstreamError) as excinfo:
+        swoop.search("JFK", "LAX", "2030-01-01", max_stops=0)
+    assert excinfo.value.grpc_code == 13
+
+
 def test_booking_parser_logs_debug_for_partial_drops_and_warning_for_total_drop(caplog) -> None:
     mixed_payload = [
         make_booking_option(price=250, brand_code="DELTA MAIN CLASSIC", brand_label="Delta Main Classic"),
@@ -734,6 +855,7 @@ def test_booking_option_seller_fields_populated() -> None:
             brand_label="Economy",
             seller_code="ETRAVELI_Mytrip",
             seller_name="Mytrip",
+            logo_code="ETRAVELI_Mytrip",
             booking_url_token="tok_abc123",
         ),
     ]
@@ -746,10 +868,11 @@ def test_booking_option_seller_fields_populated() -> None:
     assert opt.seller_code == "ETRAVELI_Mytrip"
     assert opt.booking_url == "https://www.google.com/travel/clk/f?u=tok_abc123&v=1"
     assert opt.logo_url == "https://www.gstatic.com/flights/partner_logos/70px/ETRAVELI_Mytrip.png"
+    assert opt.is_airline_direct is False
 
 
-def test_booking_option_seller_logo_falls_back_to_seller_code_when_no_logo_code() -> None:
-    """When opt[1][0][2] is None, logo_url uses seller_code as the path segment."""
+def test_booking_option_logo_url_empty_when_logo_code_absent() -> None:
+    """When opt[1][0][2] is None, logo_url is empty — library does not guess a URL that may 404."""
     payload = [
         make_booking_option(
             price=600,
@@ -757,7 +880,8 @@ def test_booking_option_seller_logo_falls_back_to_seller_code_when_no_logo_code(
             brand_label="Economy",
             seller_code="QR",
             seller_name="Qatar Airways",
-            logo_code=None,  # no explicit logo code
+            logo_code=None,
+            is_airline_direct=True,
             booking_url_token="tok_qr",
         ),
     ]
@@ -768,7 +892,8 @@ def test_booking_option_seller_logo_falls_back_to_seller_code_when_no_logo_code(
     opt = options[0]
     assert opt.seller_name == "Qatar Airways"
     assert opt.seller_code == "QR"
-    assert opt.logo_url == "https://www.gstatic.com/flights/partner_logos/70px/QR.png"
+    assert opt.logo_url == ""
+    assert opt.is_airline_direct is True
 
 
 def test_booking_option_seller_fields_empty_when_absent() -> None:
@@ -785,23 +910,143 @@ def test_booking_option_seller_fields_empty_when_absent() -> None:
     assert opt.seller_code == ""
     assert opt.booking_url == ""
     assert opt.logo_url == ""
+    assert opt.is_airline_direct is False
+
+
+def test_booking_option_booking_url_extracted_independently_of_seller_block() -> None:
+    """opt[5] click URL is parsed even when opt[1] seller block is missing."""
+    payload = [
+        make_booking_option(
+            price=400,
+            brand_code="ECONOMY",
+            brand_label="Economy",
+            booking_url_token="tok_orphan",
+        ),
+    ]
+    text = encode_rpc_outer([None, [payload]])
+    options = rpc._parse_booking_rpc_response(text)
+
+    assert len(options) == 1
+    opt = options[0]
+    assert opt.seller_name == ""
+    assert opt.seller_code == ""
+    assert opt.booking_url == "https://www.google.com/travel/clk/f?u=tok_orphan&v=1"
+    assert opt.logo_url == ""
+
+
+@pytest.mark.parametrize(
+    "clk_base",
+    [
+        "javascript:alert(1)",
+        "http://www.google.com/travel/clk/f",
+        "https://evil.example/travel/clk/f",
+        "https://www.google.com.evil.example/travel/clk/f",
+        "https://www.google.com/travel/clk/other",
+        "https://www.google.com/travel/clk/f#fragment",
+        "https://attacker@www.google.com/travel/clk/f",
+        "https://user:pw@www.google.com/travel/clk/f",
+        "https://www.google.com:444/travel/clk/f",
+        "https://www.google.com/travel/clk/f?u=preset",
+    ],
+)
+def test_booking_option_booking_url_rejects_untrusted_redirect_base(clk_base: str) -> None:
+    """Only the expected HTTPS Google Flights click redirect is exposed."""
+    option = make_booking_option(
+        price=400,
+        brand_code="ECONOMY",
+        brand_label="Economy",
+        booking_url_token="tok_orphan",
+    )
+    option[5][2][0] = clk_base
+    text = encode_rpc_outer([None, [[option]]])
+    options = rpc._parse_booking_rpc_response(text)
+
+    assert len(options) == 1
+    assert options[0].booking_url == ""
+
+
+def test_booking_option_multi_seller_logs_debug_and_picks_first(caplog) -> None:
+    """When opt[1] carries multiple seller entries we use the first and log at DEBUG."""
+    option = make_booking_option(price=400, brand_code="ECONOMY", brand_label="Economy")
+    option[1] = [
+        ["PRIMARY", "Primary Seller", "PRIMARY", True],
+        ["SECONDARY", "Secondary Seller", "SECONDARY", False],
+    ]
+    text = encode_rpc_outer([None, [[option]]])
+    with caplog.at_level(logging.DEBUG, logger="swoop._booking"):
+        options = rpc._parse_booking_rpc_response(text)
+
+    assert options[0].seller_code == "PRIMARY"
+    assert any("2 seller entries" in record.message for record in caplog.records)
 
 
 def test_booking_option_repr_shows_seller_when_present() -> None:
-    from swoop.decoder import BookingOption
     opt = BookingOption(price=594, seller_name="Mytrip", brand_label="Economy")
-    assert "seller='Mytrip'" in repr(opt)
-    assert "price=594" in repr(opt)
+    rendered = repr(opt)
+    assert "seller='Mytrip'" in rendered
+    assert "price=594" in rendered
+    assert "'Economy'" in rendered  # brand_label still surfaced alongside seller
+
+
+def test_booking_option_repr_escapes_seller_name_with_apostrophe() -> None:
+    """Seller names with apostrophes/quotes don't corrupt the repr output."""
+    opt = BookingOption(price=300, seller_name="Bob's Travel")
+    rendered = repr(opt)
+    assert "Bob's Travel" in rendered
+    assert rendered.count("seller=") == 1
+    assert rendered.endswith(")")
 
 
 def test_booking_option_logo_url_path_escapes_logo_code() -> None:
     """logo_code is path-escaped so unexpected characters don't break the URL."""
-    from swoop._booking import _extract_seller
     option = [None] * 25
     option[1] = [["CODE", "Name", "weird/code?x=1", False]]
-    seller_name, seller_code, booking_url, logo_url = _extract_seller(option)
+    seller_name, seller_code, booking_url, logo_url, is_airline_direct = _extract_seller(option)
     assert "weird%2Fcode%3Fx%3D1" in logo_url
     assert logo_url.endswith(".png")
+
+
+@pytest.mark.parametrize(
+    "opt1",
+    [
+        {"unexpected": "dict"},
+        "scalar-string",
+        42,
+        [],
+        ["scalar-instead-of-list-entry"],
+        [{"wrong": "shape"}],
+    ],
+)
+def test_extract_seller_returns_empty_for_non_list_opt1_shapes(opt1) -> None:
+    """opt[1] reshapes that aren't a non-empty list-of-lists fall through to empty fields."""
+    option = [None] * 25
+    option[1] = opt1
+    seller_name, seller_code, booking_url, logo_url, is_airline_direct = _extract_seller(option)
+    assert seller_name == ""
+    assert seller_code == ""
+    assert booking_url == ""
+    assert logo_url == ""
+    assert is_airline_direct is False
+
+
+@pytest.mark.parametrize(
+    "url_block",
+    [
+        None,
+        [],
+        ["only-one"],
+        ["a", "b"],
+        ["a", None, "scalar-instead-of-list"],
+        ["a", None, ["url-but-no-params"]],
+        ["a", None, ["https://www.google.com/travel/clk/f", "params-not-list"]],
+        # All param pairs filtered out — kv_pairs empty, validator rejects empty params:
+        ["a", None, ["https://www.google.com/travel/clk/f", [[None, "v"], ["k", None]]]],
+        ["a", None, ["https://www.google.com/travel/clk/f", [["short-pair"]]]],
+    ],
+)
+def test_extract_booking_url_returns_empty_for_malformed_opt5(url_block) -> None:
+    """opt[5] reshapes that don't yield a usable clk_base + kv pairs produce an empty URL."""
+    assert _extract_booking_url(url_block) == ""
 
 
 def test_parse_rpc_response_null_and_decode(monkeypatch) -> None:
@@ -811,3 +1056,73 @@ def test_parse_rpc_response_null_and_decode(monkeypatch) -> None:
     monkeypatch.setattr(rpc, "decode_result", lambda value: {"decoded": value})
     good = ")]}'" + json.dumps([["wrb.fr", None, json.dumps({"k": "v"})]])
     assert rpc._parse_rpc_response(good) == {"decoded": {"k": "v"}}
+
+
+def test_get_client_thread_safe(monkeypatch) -> None:
+    """_get_client is called from ThreadPoolExecutor workers in
+    _fetch_deals_per_origin. Without the lock, concurrent first-misses
+    race the dict mutation and either drop a key or raise
+    RuntimeError: dictionary changed size during iteration. The lock
+    serializes the cache miss + eviction so callers always get the same
+    Client per key and the dict stays consistent."""
+    from concurrent.futures import ThreadPoolExecutor
+    # Clear the cache so all calls hit the construction path concurrently.
+    rpc._clients.clear()
+
+    instantiations: list[object] = []
+
+    class _FakeClient:
+        def __init__(self, **_kwargs):
+            instantiations.append(self)
+
+    monkeypatch.setattr("primp.Client", _FakeClient)
+
+    def _call():
+        return rpc._get_client(proxy=None, impersonate="chrome")
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(lambda _i: _call(), range(64)))
+
+    # All callers got the SAME instance (the lock-protected lookup
+    # ensures only one Client was actually constructed for the shared key).
+    assert len({id(r) for r in results}) == 1
+    assert len(instantiations) == 1
+
+
+class TestPostWithRetry:
+    """_post_with_retry must always make at least one HTTP attempt."""
+
+    class _FakeRes:
+        def __init__(self, status_code=200, text="ok"):
+            self.status_code = status_code
+            self.text = text
+
+    def _client(self, response, counter):
+        class _FakeClient:
+            def post(self, *_a, **_k):
+                counter["n"] += 1
+                return response
+
+        return _FakeClient()
+
+    def test_negative_retries_still_attempts_once(self):
+        # A stray TransportConfig(retries=-1) (the CLI --retries has no lower
+        # bound) must not make range() empty, fall through, and return None —
+        # callers dereference res.text and would crash with AttributeError.
+        from swoop.models import TransportConfig
+        counter = {"n": 0}
+        client = self._client(self._FakeRes(200, "ok"), counter)
+        res = rpc._post_with_retry(
+            client, "https://x/y", b"body", {}, transport=TransportConfig(retries=-1)
+        )
+        assert res is not None and res.status_code == 200
+        assert counter["n"] == 1
+
+    def test_zero_retries_attempts_once(self):
+        from swoop.models import TransportConfig
+        counter = {"n": 0}
+        client = self._client(self._FakeRes(200, "ok"), counter)
+        rpc._post_with_retry(
+            client, "https://x/y", b"body", {}, transport=TransportConfig(retries=0)
+        )
+        assert counter["n"] == 1

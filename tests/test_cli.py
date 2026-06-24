@@ -8,6 +8,7 @@ from click.testing import CliRunner
 from swoop.cli import main
 from swoop import PriceResult, SearchResult, TripLeg, TripOption
 from swoop.cli.commands import search_cmd, price_cmd
+from swoop.exceptions import SwoopUpstreamError
 from swoop.cli.utils import format_time, format_duration, format_date_display, format_route, check_past_date, IATACodeType, DateType
 from swoop.decoder import (
     BookingOption,
@@ -17,6 +18,19 @@ from swoop.decoder import (
     Layover,
     PriceRange,
 )
+
+from datetime import date as _date, timedelta as _timedelta
+
+# Dates passed to the CLI below as the departure / return / second-leg value.
+# Computed at import so they are ALWAYS in the future. A hardcoded date
+# eventually goes stale: swoop then prints "Warning: <date> is in the past."
+# to stderr, Click 8.3 folds stderr into result.output, and every test that
+# parses the JSON/CSV/brief payload breaks on the warning line. The invariant
+# that keeps real (stdout-only) output clean is pinned by
+# TestPastDateWarningStreamSeparation.
+_FUTURE = (_date.today() + _timedelta(days=30)).isoformat()
+_RETURN = (_date.today() + _timedelta(days=37)).isoformat()
+_LEG2 = (_date.today() + _timedelta(days=33)).isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +275,178 @@ class TestMainGroup:
         result = runner.invoke(main, ["--version"])
         assert result.exit_code == 0
 
+    def test_version_matches_library(self):
+        """CLI --version must report the same value as swoop.__version__."""
+        import swoop
+        runner = CliRunner()
+        result = runner.invoke(main, ["--version"])
+        assert result.exit_code == 0
+        assert swoop.__version__ in result.output
+
+
+class TestResolveQuiet:
+    """resolve_quiet auto-detects non-TTY stdout."""
+
+    def test_explicit_quiet_flag_wins(self):
+        from swoop.cli.utils import resolve_quiet
+        import sys
+        with patch.object(sys.stdout, "isatty", return_value=True):
+            assert resolve_quiet(True) is True
+        with patch.object(sys.stdout, "isatty", return_value=False):
+            assert resolve_quiet(True) is True
+
+    def test_tty_without_flag_stays_loud(self):
+        from swoop.cli.utils import resolve_quiet
+        import sys
+        with patch.object(sys.stdout, "isatty", return_value=True):
+            assert resolve_quiet(False) is False
+
+    def test_non_tty_without_flag_auto_quiets(self):
+        """The whole point: piping to jq shouldn't need a -q."""
+        from swoop.cli.utils import resolve_quiet
+        import sys
+        with patch.object(sys.stdout, "isatty", return_value=False):
+            assert resolve_quiet(False) is True
+
+
+class TestVerboseFlag:
+    """--verbose flag wires swoop.* loggers to stderr at DEBUG for the
+    lifetime of the CLI invocation, then restores prior state."""
+
+    @pytest.fixture(autouse=True)
+    def _snapshot_swoop_logger(self):
+        """Snapshot the swoop logger so a test's wiring can't leak.
+
+        Replaces the previous teardown_method that hardcoded
+        ``level=WARNING`` — that was itself a state leak (any pre-existing
+        configuration above WARNING would be silently lowered) and made
+        these tests order-dependent.
+        """
+        import logging
+        log = logging.getLogger("swoop")
+        saved_level = log.level
+        saved_propagate = log.propagate
+        saved_handlers = list(log.handlers)
+        try:
+            yield
+        finally:
+            log.handlers[:] = saved_handlers
+            log.setLevel(saved_level)
+            log.propagate = saved_propagate
+
+    @patch("swoop.cli.commands._run_search")
+    def test_verbose_attaches_and_restores_during_command(self, mock_search):
+        """During the invocation the handler is attached and the level is
+        DEBUG; after Click closes the context, prior state is restored."""
+        import logging
+        from swoop.cli.utils import _SwoopVerboseHandler
+
+        observed = {}
+
+        def _capture_state(*_args, **_kwargs):
+            log = logging.getLogger("swoop")
+            observed["level"] = log.level
+            observed["propagate"] = log.propagate
+            observed["has_handler"] = any(
+                isinstance(h, _SwoopVerboseHandler) for h in log.handlers
+            )
+            return _make_search_result()
+
+        mock_search.side_effect = _capture_state
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "search", "JFK", "LAX", _FUTURE, "-q", "-o", "json", "--verbose",
+        ])
+        assert result.exit_code == 0
+        # While the command was running.
+        assert observed["level"] == logging.DEBUG
+        assert observed["propagate"] is False
+        assert observed["has_handler"] is True
+        # After the command finished, Click closed the context and the
+        # cleanup restored the prior swoop-logger state. Without this,
+        # in-process callers (test harnesses, embedding wrappers) would
+        # leak DEBUG and the handler into subsequent non-verbose runs.
+        swoop_log = logging.getLogger("swoop")
+        assert not any(
+            isinstance(h, _SwoopVerboseHandler) for h in swoop_log.handlers
+        )
+
+    @patch("swoop.cli.commands._run_search")
+    def test_verbose_short_flag(self, mock_search):
+        """-v is equivalent to --verbose."""
+        import logging
+        observed_level = []
+
+        def _capture(*_args, **_kwargs):
+            observed_level.append(logging.getLogger("swoop").level)
+            return _make_search_result()
+
+        mock_search.side_effect = _capture
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "search", "JFK", "LAX", _FUTURE, "-q", "-o", "json", "-v",
+        ])
+        assert result.exit_code == 0
+        assert observed_level == [logging.DEBUG]
+
+    @patch("swoop.cli.commands._run_search")
+    def test_verbose_idempotent_within_invocation(self, mock_search):
+        """Re-invoking with --verbose must not stack handlers even if
+        the cleanup didn't fire between calls (e.g. exception path)."""
+        import logging
+        from swoop.cli.utils import _SwoopVerboseHandler, configure_verbose_logging
+
+        mock_search.return_value = _make_search_result()
+        runner = CliRunner()
+        # Two back-to-back invocations: each scope must restore cleanly,
+        # so the handler count between invocations stays at zero, then
+        # rises to exactly one during the next invocation.
+        for _ in range(3):
+            runner.invoke(main, [
+                "search", "JFK", "LAX", _FUTURE, "-q", "-o", "json", "-v",
+            ])
+            assert not any(
+                isinstance(h, _SwoopVerboseHandler)
+                for h in logging.getLogger("swoop").handlers
+            )
+        # Also exercise the bare function with no ctx: two calls
+        # in the same scope must still produce only one handler.
+        configure_verbose_logging(None, True)
+        configure_verbose_logging(None, True)
+        count = sum(
+            1 for h in logging.getLogger("swoop").handlers
+            if isinstance(h, _SwoopVerboseHandler)
+        )
+        assert count == 1, f"expected 1 verbose handler, got {count}"
+
+    @patch("swoop.cli.commands._run_search")
+    def test_no_verbose_leaves_logging_quiet(self, mock_search):
+        """Without --verbose, no handler is added and the level is unchanged."""
+        import logging
+        from swoop.cli.utils import _SwoopVerboseHandler
+        mock_search.return_value = _make_search_result()
+        runner = CliRunner()
+        prior_level = logging.getLogger("swoop").level
+        result = runner.invoke(main, [
+            "search", "JFK", "LAX", _FUTURE, "-q", "-o", "json",
+        ])
+        assert result.exit_code == 0
+        swoop_log = logging.getLogger("swoop")
+        assert not any(isinstance(h, _SwoopVerboseHandler) for h in swoop_log.handlers)
+        assert swoop_log.level == prior_level
+
+    def test_configure_verbose_logging_false_is_noop(self):
+        """configure_verbose_logging(ctx, False) must not touch the logger."""
+        import logging
+        from swoop.cli.utils import _SwoopVerboseHandler, configure_verbose_logging
+        log = logging.getLogger("swoop")
+        prior_level = log.level
+        prior_propagate = log.propagate
+        configure_verbose_logging(None, False)
+        assert log.level == prior_level
+        assert log.propagate == prior_propagate
+        assert not any(isinstance(h, _SwoopVerboseHandler) for h in log.handlers)
+
 
 # ---------------------------------------------------------------------------
 # Search command tests
@@ -273,7 +459,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         import json
@@ -290,7 +476,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "DL 2300" in result.output  # flight_summary
@@ -305,7 +491,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "csv", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "csv", "-q",
         ])
         assert result.exit_code == 0
         lines = result.output.strip().split("\n")
@@ -318,7 +504,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "brief", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
         lines = result.output.strip().split("\n")
@@ -333,7 +519,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "json", "-q", "-l", "1",
+            "search", "JFK", "LAX", _FUTURE, "-o", "json", "-q", "-l", "1",
         ])
         assert result.exit_code == 0
         import json
@@ -345,7 +531,7 @@ class TestSearchCommand:
         mock_search.return_value = SearchResult(results=[])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 1
         assert "No flights found" in result.stderr
@@ -353,7 +539,7 @@ class TestSearchCommand:
     def test_bad_iata(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "XY", "LAX", "2026-06-15", "-q",
+            "search", "XY", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 2
         assert "not a valid IATA" in result.stderr
@@ -371,7 +557,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--nonstop", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--nonstop", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         # Verify nonstop was passed
@@ -383,11 +569,11 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-r", "2026-06-22", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-r", _RETURN, "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["return_date"] == "2026-06-22"
+        assert kwargs["return_date"] == _RETURN
 
     @patch("swoop.cli.commands._run_search")
     def test_rate_limit_error(self, mock_search):
@@ -395,7 +581,7 @@ class TestSearchCommand:
         mock_search.side_effect = SwoopRateLimitError()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 3
         assert "Rate limited" in result.stderr
@@ -406,7 +592,7 @@ class TestSearchCommand:
         mock_search.side_effect = SwoopHTTPError(500)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 3
         assert "HTTP 500" in result.stderr
@@ -417,7 +603,7 @@ class TestSearchCommand:
         mock_search.side_effect = SwoopParseError("bad")
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 4
         assert "Could not parse" in result.stderr
@@ -427,7 +613,7 @@ class TestSearchCommand:
         mock_search.side_effect = ValueError("origin must be valid")
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 2
         assert "origin must be valid" in result.stderr
@@ -437,7 +623,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-a", "DL", "-a", "UA", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-a", "DL", "-a", "UA", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
@@ -448,7 +634,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "jfk", "lax", "2026-06-15", "-o", "json", "-q",
+            "search", "jfk", "lax", _FUTURE, "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         # IATA should be uppercased
@@ -462,7 +648,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-r", "2026-06-22", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-r", _RETURN, "-q",
         ])
         assert result.exit_code == 0
         assert "JFK -> LAX" in result.output
@@ -473,7 +659,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         mock_price_selector.assert_not_called()
@@ -483,7 +669,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--show-price-commands", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--show-price-commands", "-q",
         ])
         assert result.exit_code == 0
         assert "Bookable fare commands for shown rows" in result.output
@@ -495,7 +681,7 @@ class TestSearchCommand:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--show-price-commands", "-l", "1", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--show-price-commands", "-l", "1", "-q",
         ])
         assert result.exit_code == 0
         assert "1. swoop price --selector 'selector-1'" in result.output
@@ -504,7 +690,7 @@ class TestSearchCommand:
     def test_show_price_commands_rejects_json(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--show-price-commands", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--show-price-commands", "-o", "json", "-q",
         ])
         assert result.exit_code == 2
         assert "--show-price-commands is only supported with table or brief output" in result.stderr
@@ -512,7 +698,7 @@ class TestSearchCommand:
     def test_show_price_commands_rejects_csv(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--show-price-commands", "-o", "csv", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--show-price-commands", "-o", "csv", "-q",
         ])
         assert result.exit_code == 2
         assert "--show-price-commands is only supported with table or brief output" in result.stderr
@@ -525,7 +711,7 @@ class TestSearchCommand:
         )
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "stop" in result.output
@@ -536,7 +722,7 @@ class TestSearchCommand:
         """CLI search passes retries=2 by default."""
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
-        result = runner.invoke(main, ["search", "JFK", "LAX", "2026-06-15", "-q"])
+        result = runner.invoke(main, ["search", "JFK", "LAX", _FUTURE, "-q"])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
         assert kwargs["retries"] == 2
@@ -546,7 +732,7 @@ class TestSearchCommand:
         mock_search_legs.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "--leg", "JFK", "LAX", "2026-06-15", "--leg", "LAX", "SFO", "2026-06-18", "-q",
+            "search", "--leg", "JFK", "LAX", _FUTURE, "--leg", "LAX", "SFO", _LEG2, "-q",
         ])
         assert result.exit_code == 0
         mock_search_legs.assert_called_once()
@@ -563,7 +749,7 @@ class TestPriceCommand:
         mock_check.return_value = PriceResult(price=342, currency="USD", fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300", "-q",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-q",
         ])
         assert result.exit_code == 0
         assert "$342" in result.output
@@ -572,7 +758,7 @@ class TestPriceCommand:
         assert args == ("DL2300",)
         assert kwargs["origin"] == "JFK"
         assert kwargs["destination"] == "LAX"
-        assert kwargs["date"] == "2026-06-15"
+        assert kwargs["date"] == _FUTURE
         assert kwargs["cabin"] == "economy"
         pax = kwargs["passengers"]
         assert pax.adults == 1
@@ -585,7 +771,7 @@ class TestPriceCommand:
         mock_check.return_value = PriceResult(price=342, fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
             "-o", "json", "-q",
         ])
         assert result.exit_code == 0
@@ -599,7 +785,7 @@ class TestPriceCommand:
         mock_check.return_value = PriceResult(price=342, currency="USD", fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
             "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
@@ -608,11 +794,208 @@ class TestPriceCommand:
         assert "RPC" not in result.output
 
     @patch("swoop.check_price")
+    def test_price_csv_output_with_booking_options(self, mock_check):
+        """csv emits one row per booking option with seller fields."""
+        mock_check.return_value = PriceResult(
+            price=342,
+            currency="USD",
+            fare_brand="Main Cabin",
+            booking_options=[
+                BookingOption(
+                    price=342, brand_label="Main", brand_code="MAIN",
+                    is_basic=False, fare_family="Main",
+                    rebookability_signal="free-changes",
+                    seller_name="Delta", seller_code="DL",
+                    booking_url="https://example.test/book/dl",
+                    logo_url="https://logos.test/dl.png",
+                    is_airline_direct=True,
+                ),
+                BookingOption(
+                    price=355, brand_label="Main", brand_code="MAIN",
+                    is_basic=False, fare_family="Main",
+                    rebookability_signal=None,
+                    seller_name="Mytrip", seller_code="ETRAVELI_Mytrip",
+                    booking_url="https://example.test/book/mytrip",
+                    logo_url="",
+                    is_airline_direct=False,
+                ),
+            ],
+            rpc_calls=2,
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "-o", "csv", "-q",
+        ])
+        assert result.exit_code == 0
+        import csv as _csv
+        import io as _io
+        reader = _csv.reader(_io.StringIO(result.output))
+        rows = list(reader)
+        # Header + 2 booking options
+        assert len(rows) == 3
+        header = rows[0]
+        assert header[0] == "price"
+        assert "seller_name" in header
+        assert "is_airline_direct" in header
+        assert "logo_url" in header
+        idx = {name: i for i, name in enumerate(header)}
+        # Row 1: airline-direct Delta — booleans must be lowercase so
+        # spreadsheet filters like is_airline_direct == TRUE match.
+        assert rows[1][idx["price"]] == "342"
+        assert rows[1][idx["seller_name"]] == "Delta"
+        assert rows[1][idx["is_airline_direct"]] == "true"
+        assert rows[1][idx["logo_url"]] == "https://logos.test/dl.png"
+        # Row 2: OTA Mytrip
+        assert rows[2][idx["price"]] == "355"
+        assert rows[2][idx["seller_name"]] == "Mytrip"
+        assert rows[2][idx["is_airline_direct"]] == "false"
+        assert rows[2][idx["logo_url"]] == ""
+
+    @patch("swoop.check_price")
+    def test_price_csv_output_no_booking_options(self, mock_check):
+        """csv falls back to a single row when booking_options is empty."""
+        mock_check.return_value = PriceResult(
+            price=342, currency="USD", fare_brand="Main Cabin", rpc_calls=1,
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "-o", "csv", "-q",
+        ])
+        assert result.exit_code == 0
+        import csv as _csv
+        import io as _io
+        rows = list(_csv.reader(_io.StringIO(result.output)))
+        assert len(rows) == 2  # header + chosen fare
+        # Header column count must match the fallback row column count.
+        assert len(rows[0]) == len(rows[1])
+        assert "logo_url" in rows[0]
+        assert rows[1][rows[0].index("price")] == "342"
+
+    @patch("swoop.check_price")
+    def test_price_output_surfaces_is_estimate(self, mock_check):
+        """An estimate (search-derived, no confirmed fare) must be visible in
+        machine-readable output — JSON and CSV — so consumers can tell it apart
+        from a confirmed bookable fare. The no-booking-options path is exactly
+        the is_estimate=True case."""
+        mock_check.return_value = PriceResult(
+            price=342, currency="USD", is_estimate=True, rpc_calls=0,
+        )
+        runner = CliRunner()
+        json_res = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-o", "json", "-q",
+        ])
+        assert json_res.exit_code == 0
+        import json
+        assert json.loads(json_res.output)["is_estimate"] is True
+
+        csv_res = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-o", "csv", "-q",
+        ])
+        assert csv_res.exit_code == 0
+        import csv as _csv
+        import io as _io
+        rows = list(_csv.reader(_io.StringIO(csv_res.output)))
+        assert "is_estimate" in rows[0]
+        assert rows[1][rows[0].index("is_estimate")] == "true"
+
+    @patch("swoop.check_price")
+    def test_price_csv_empty_currency_column_when_none(self, mock_check):
+        """currency=None must serialize as an empty string, not 'None'."""
+        mock_check.return_value = PriceResult(
+            price=342, currency=None, fare_brand="Main Cabin", rpc_calls=1,
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "-o", "csv", "-q",
+        ])
+        assert result.exit_code == 0
+        import csv as _csv
+        import io as _io
+        rows = list(_csv.reader(_io.StringIO(result.output)))
+        assert rows[1][rows[0].index("currency")] == ""
+
+    @patch("swoop.check_price")
+    def test_price_csv_round_trips_commas_quotes_newlines(self, mock_check):
+        """csv.writer must quote commas, double-quotes, and newlines so
+        the row round-trips through csv.reader unchanged."""
+        from swoop.decoder import BookingOption
+        mock_check.return_value = PriceResult(
+            price=342, currency="USD",
+            booking_options=[BookingOption(
+                price=342,
+                seller_name='Acme, Inc. "Travel"\nDivision',
+                booking_url="https://x.test/a?q=1,2",
+                is_airline_direct=False,
+            )],
+            rpc_calls=1,
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "-o", "csv", "-q",
+        ])
+        assert result.exit_code == 0
+        import csv as _csv
+        import io as _io
+        rows = list(_csv.reader(_io.StringIO(result.output)))
+        idx = {name: i for i, name in enumerate(rows[0])}
+        assert rows[1][idx["seller_name"]] == 'Acme, Inc. "Travel"\nDivision'
+        assert rows[1][idx["booking_url"]] == "https://x.test/a?q=1,2"
+
+    @patch("swoop.check_price")
+    def test_price_csv_sanitizes_formula_prefixes(self, mock_check):
+        """Excel/Sheets treat a cell starting with =,+,-,@,\\t,\\r as a
+        formula. swoop passes Google's RPC strings through opaquely, so
+        any such prefix must be neutralized with a leading single quote
+        before the CSV reaches a spreadsheet that would auto-evaluate it.
+        """
+        from swoop.decoder import BookingOption
+        mock_check.return_value = PriceResult(
+            price=342, currency="USD",
+            fare_brand="=cmd|'/c calc'!A1",
+            booking_options=[
+                BookingOption(price=342, seller_name="=HYPERLINK(\"https://evil\",\"click\")"),
+                BookingOption(price=355, seller_name="+1234567890"),
+                BookingOption(price=360, seller_name="-2+3"),
+                BookingOption(price=370, seller_name="@SUM(A1:A10)"),
+                BookingOption(price=380, seller_name="\tinjected"),
+                BookingOption(price=390, seller_name="\rinjected"),
+                BookingOption(price=400, seller_name="Delta Air Lines"),
+            ],
+            rpc_calls=1,
+        )
+        runner = CliRunner()
+        result = runner.invoke(main, [
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "-o", "csv", "-q",
+        ])
+        assert result.exit_code == 0
+        import csv as _csv
+        import io as _io
+        rows = list(_csv.reader(_io.StringIO(result.output)))
+        idx = {name: i for i, name in enumerate(rows[0])}
+        sellers = [row[idx["seller_name"]] for row in rows[1:]]
+        # Each dangerous prefix is neutralized with a leading single quote.
+        assert sellers[0].startswith("'=HYPERLINK")
+        assert sellers[1].startswith("'+1234567890")
+        assert sellers[2].startswith("'-2+3")
+        assert sellers[3].startswith("'@SUM")
+        assert sellers[4].startswith("'\t")
+        assert sellers[5].startswith("'\r")
+        # Safe prefixes are passed through unmolested.
+        assert sellers[6] == "Delta Air Lines"
+        # fare_brand is also RPC-sourced and must be sanitized.
+        assert rows[1][idx["fare_brand"]].startswith("'=cmd")
+
+    @patch("swoop.check_price")
     def test_price_table_output_hides_rpc_call_count(self, mock_check):
         mock_check.return_value = PriceResult(price=342, fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
         ])
         assert result.exit_code == 0
         assert "RPC calls:" not in result.output
@@ -622,7 +1005,7 @@ class TestPriceCommand:
         mock_check.return_value = None
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300", "-q",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-q",
         ])
         assert result.exit_code == 1
 
@@ -638,8 +1021,8 @@ class TestPriceCommand:
         runner = CliRunner()
         result = runner.invoke(main, [
             "price", "JFK", "LAX",
-            "--depart", "2026-06-15", "DL2300",
-            "--return", "2026-06-22", "DL2301",
+            "--depart", _FUTURE, "DL2300",
+            "--return", _RETURN, "DL2301",
             "-q",
         ])
         assert result.exit_code == 0
@@ -648,9 +1031,9 @@ class TestPriceCommand:
         assert args == ("DL2300",)
         assert kwargs["origin"] == "JFK"
         assert kwargs["destination"] == "LAX"
-        assert kwargs["date"] == "2026-06-15"
+        assert kwargs["date"] == _FUTURE
         assert kwargs["return_flight_number"] == "DL2301"
-        assert kwargs["return_date"] == "2026-06-22"
+        assert kwargs["return_date"] == _RETURN
         assert kwargs["cabin"] == "economy"
         pax = kwargs["passengers"]
         assert pax.adults == 1
@@ -663,8 +1046,8 @@ class TestPriceCommand:
         runner = CliRunner()
         result = runner.invoke(main, [
             "price",
-            "--leg", "JFK", "LAX", "2026-06-15", "DL2300",
-            "--leg", "LAX", "JFK", "2026-06-22", "DL2301",
+            "--leg", "JFK", "LAX", _FUTURE, "DL2300",
+            "--leg", "LAX", "JFK", _RETURN, "DL2301",
             "-q",
         ])
         assert result.exit_code == 0
@@ -677,8 +1060,8 @@ class TestPriceCommand:
         """Shorthand + --leg is an error."""
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
-            "--leg", "JFK", "LAX", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
+            "--leg", "JFK", "LAX", _FUTURE, "DL2300",
         ])
         assert result.exit_code == 2
         assert "mutually exclusive" in result.stderr
@@ -686,7 +1069,7 @@ class TestPriceCommand:
     def test_price_return_requires_depart(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--return", "2026-06-22", "DL2301",
+            "price", "JFK", "LAX", "--return", _RETURN, "DL2301",
         ])
         assert result.exit_code == 2
         assert "--return requires --depart" in result.stderr
@@ -694,7 +1077,7 @@ class TestPriceCommand:
     def test_price_depart_requires_route_args(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "--depart", "2026-06-15", "DL2300",
+            "price", "--depart", _FUTURE, "DL2300",
         ])
         assert result.exit_code == 2
         assert "ORIGIN DESTINATION are required" in result.stderr
@@ -702,7 +1085,7 @@ class TestPriceCommand:
     def test_price_legacy_positional_fails_cleanly(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "DL2300", "JFK", "LAX", "2026-06-15",
+            "price", "DL2300", "JFK", "LAX", _FUTURE,
         ])
         assert result.exit_code == 2
         assert "not a valid iata airport code" in result.stderr.lower()
@@ -710,10 +1093,16 @@ class TestPriceCommand:
     def test_price_legacy_return_flag_fails_cleanly(self):
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300", "--return-date", "2026-06-22",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "--return-date", "2026-06-22",
         ])
         assert result.exit_code == 2
-        assert "no such option: --return-date" in result.stderr.lower()
+        stderr = result.stderr.lower()
+        # Click's exact wording around unknown options has shifted between
+        # versions (colon vs quoted, plus "did you mean" suggestions), so
+        # assert on the contract — the dropped flag is named and rejected —
+        # not the exact phrasing.
+        assert "no such option" in stderr
+        assert "--return-date" in stderr
 
     @patch("swoop.price_selector")
     def test_price_selector_mode(self, mock_price_selector):
@@ -750,7 +1139,7 @@ class TestCurrencyDisplay:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "LHR", "CDG", "2026-07-01", "-q",
+            "search", "LHR", "CDG", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "\u00a3150" in result.output  # £150
@@ -772,7 +1161,7 @@ class TestCurrencyDisplay:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "LHR", "CDG", "2026-07-01", "-o", "brief", "-q",
+            "search", "LHR", "CDG", _FUTURE, "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
         assert "\u00a3150" in result.output
@@ -783,7 +1172,7 @@ class TestCurrencyDisplay:
         mock_check.return_value = PriceResult(price=150, currency="GBP", fare_brand="Flex", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "LHR", "CDG", "--depart", "2026-07-01", "BA304", "-q",
+            "price", "LHR", "CDG", "--depart", _FUTURE, "BA304", "-q",
         ])
         assert result.exit_code == 0
         assert "\u00a3150" in result.output
@@ -794,7 +1183,7 @@ class TestCurrencyDisplay:
         mock_check.return_value = PriceResult(price=150, currency="GBP", fare_brand="Flex", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "LHR", "CDG", "--depart", "2026-07-01", "BA304", "-o", "brief", "-q",
+            "price", "LHR", "CDG", "--depart", _FUTURE, "BA304", "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
         assert "\u00a3150" in result.output
@@ -805,7 +1194,7 @@ class TestCurrencyDisplay:
         mock_check.return_value = PriceResult(price=150, currency="GBP", fare_brand="Flex", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "LHR", "CDG", "--depart", "2026-07-01", "BA304", "-o", "json", "-q",
+            "price", "LHR", "CDG", "--depart", _FUTURE, "BA304", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         import json
@@ -830,7 +1219,7 @@ class TestCurrencyDisplay:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "LHR", "CDG", "2026-07-01", "-o", "json", "-q",
+            "search", "LHR", "CDG", _FUTURE, "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         import json
@@ -856,7 +1245,7 @@ class TestCurrencyDisplay:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "LHR", "CDG", "2026-07-01", "-o", "csv", "-q",
+            "search", "LHR", "CDG", _FUTURE, "-o", "csv", "-q",
         ])
         assert result.exit_code == 0
         lines = result.output.strip().split("\n")
@@ -875,7 +1264,7 @@ class TestNewFlags:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--country", "GB", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--country", "GB", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
@@ -886,7 +1275,7 @@ class TestNewFlags:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--proxy", "socks5://localhost:1080", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--proxy", "socks5://localhost:1080", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
@@ -897,7 +1286,7 @@ class TestNewFlags:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "--children", "2", "-o", "json", "-q",
+            "search", "JFK", "LAX", _FUTURE, "--children", "2", "-o", "json", "-q",
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
@@ -908,7 +1297,7 @@ class TestNewFlags:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15",
+            "search", "JFK", "LAX", _FUTURE,
             "--infants-in-seat", "1", "--infants-on-lap", "1",
             "-o", "json", "-q",
         ])
@@ -922,7 +1311,7 @@ class TestNewFlags:
         mock_check.return_value = PriceResult(price=342, currency="GBP", fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
             "--country", "GB", "-q",
         ])
         assert result.exit_code == 0
@@ -934,7 +1323,7 @@ class TestNewFlags:
         mock_check.return_value = PriceResult(price=342, currency="USD", fare_brand="Main Cabin", rpc_calls=1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "price", "JFK", "LAX", "--depart", "2026-06-15", "DL2300",
+            "price", "JFK", "LAX", "--depart", _FUTURE, "DL2300",
             "--children", "1", "--infants-on-lap", "1", "-q",
         ])
         assert result.exit_code == 0
@@ -996,7 +1385,7 @@ class TestEnrichedOutput:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "brief", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
         lines = result.output.strip().split("\n")
@@ -1011,7 +1400,7 @@ class TestEnrichedOutput:
         )
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "brief", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "brief", "-q",
         ])
         assert result.exit_code == 0
         assert "1 stop" in result.output
@@ -1021,7 +1410,7 @@ class TestEnrichedOutput:
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-o", "csv", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-o", "csv", "-q",
         ])
         assert result.exit_code == 0
         lines = result.output.strip().split("\n")
@@ -1047,7 +1436,7 @@ class TestEnrichedOutput:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "-12%" in result.output
@@ -1057,7 +1446,7 @@ class TestEnrichedOutput:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         # CO2 column header should be present
@@ -1069,7 +1458,7 @@ class TestEnrichedOutput:
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "32 inches" in result.output
@@ -1111,7 +1500,7 @@ class TestEnrichedOutput:
         mock_search.return_value = SearchResult(results=[option])
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "overnight" in result.output.lower()
@@ -1125,7 +1514,7 @@ class TestEnrichedOutput:
         )
         runner = CliRunner()
         result = runner.invoke(main, [
-            "search", "JFK", "LAX", "2026-06-15", "-q",
+            "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
         assert "--max-results" in result.output
@@ -1140,10 +1529,117 @@ class TestEnrichedOutput:
 class TestMainModule:
     def test_python_m_swoop_help(self):
         """python -m swoop --help should work."""
-        import subprocess
+        import subprocess, sys
         result = subprocess.run(
-            ["python", "-m", "swoop", "--help"],
+            [sys.executable, "-m", "swoop", "--help"],
             capture_output=True, text=True,
         )
         assert result.returncode == 0
         assert "search" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Past-date warning stream separation (regression guard)
+# ---------------------------------------------------------------------------
+
+
+class TestPastDateWarningStreamSeparation:
+    """The past-date warning must land on stderr only; stdout stays a clean,
+    parseable payload.
+
+    This is the invariant the dated CLI tests above were silently leaning on.
+    When their hardcoded departure dates went stale, swoop correctly printed
+    "Warning: <date> is in the past." to stderr — but those tests read
+    ``result.output``, which Click 8.3 folds stdout+stderr into, so the warning
+    corrupted the JSON/CSV they parsed. The fix made the test dates dynamic;
+    this test pins the underlying product contract directly against
+    ``result.stdout`` / ``result.stderr`` with a guaranteed-past date, so the
+    failure class can't return if someone ever routes the warning to stdout.
+    """
+
+    @patch("swoop.cli.commands._run_search")
+    def test_search_past_date_warns_on_stderr_only(self, mock_search):
+        import json
+        mock_search.return_value = _make_search_result()
+        past = (_date.today() - _timedelta(days=1)).isoformat()
+        result = CliRunner().invoke(main, [
+            "search", "JFK", "LAX", past, "-o", "json", "-q",
+        ])
+        assert result.exit_code == 0
+        # stdout is pure JSON — the warning did not leak in.
+        data = json.loads(result.stdout)
+        assert data["query"]["origin"] == "JFK"
+        # the warning fired, and it went to stderr.
+        assert "is in the past" in result.stderr
+        assert "is in the past" not in result.stdout
+
+    @patch("swoop.check_price")
+    def test_price_past_date_warns_on_stderr_only(self, mock_check):
+        import json
+        mock_check.return_value = PriceResult(price=342, fare_brand="Main Cabin", rpc_calls=1)
+        past = (_date.today() - _timedelta(days=1)).isoformat()
+        result = CliRunner().invoke(main, [
+            "price", "JFK", "LAX", "--depart", past, "DL2300", "-o", "json", "-q",
+        ])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["price"] == 342
+        assert "is in the past" in result.stderr
+        assert "is in the past" not in result.stdout
+
+
+class TestUpstreamErrorHandling:
+    """SwoopUpstreamError is a sibling of SwoopHTTPError/SwoopParseError, so the
+    CLI must catch it explicitly — otherwise an upstream outage (which fires
+    often under throttling) crashes the command with a raw traceback."""
+
+    @patch("swoop.cli.commands._run_search")
+    def test_search_reports_upstream_error_cleanly(self, mock_search):
+        mock_search.side_effect = SwoopUpstreamError(
+            13, type_url="type.googleapis.com/travel.frontend.flights.ErrorResponse"
+        )
+        result = CliRunner().invoke(main, ["search", "JFK", "LAX", _FUTURE, "-q"])
+        # Handled, not crashed: clean exit code, no leaked exception/traceback.
+        assert result.exit_code == 3
+        assert not isinstance(result.exception, SwoopUpstreamError)
+        assert "gRPC 13" in result.output
+
+    @patch("swoop.check_price")
+    def test_price_reports_upstream_error_cleanly(self, mock_price):
+        mock_price.side_effect = SwoopUpstreamError(13)
+        result = CliRunner().invoke(
+            main, ["price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-q"]
+        )
+        assert result.exit_code == 3
+        assert not isinstance(result.exception, SwoopUpstreamError)
+        assert "upstream error" in result.output.lower()
+
+    @patch("swoop.deals")
+    def test_deals_reports_upstream_error_cleanly(self, mock_deals):
+        mock_deals.side_effect = SwoopUpstreamError(13)
+        result = CliRunner().invoke(main, ["deals", "JFK", "-q"])
+        assert result.exit_code == 3
+        assert not isinstance(result.exception, SwoopUpstreamError)
+        assert "gRPC 13" in result.output
+
+    @patch("swoop.explore")
+    def test_explore_reports_upstream_error_cleanly(self, mock_explore):
+        mock_explore.side_effect = SwoopUpstreamError(13)
+        result = CliRunner().invoke(main, ["explore", "JFK", "-q"])
+        assert result.exit_code == 3
+        assert not isinstance(result.exception, SwoopUpstreamError)
+        assert "gRPC 13" in result.output
+
+    @patch("swoop.check_price")
+    def test_unrecognized_swoop_error_exits_cleanly_not_traceback(self, mock_price):
+        # An unrecognized SwoopError subclass must surface its message and exit
+        # non-zero rather than crashing the CLI with a raw traceback.
+        from swoop.exceptions import SwoopError
+
+        mock_price.side_effect = SwoopError("something unexpected broke")
+        result = CliRunner().invoke(
+            main, ["price", "JFK", "LAX", "--depart", _FUTURE, "DL2300", "-q"]
+        )
+        assert result.exit_code == 3
+        assert not isinstance(result.exception, SwoopError)
+        assert "something unexpected broke" in result.output

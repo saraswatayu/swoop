@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-21
+
 ### Fixed
 
 - **Rejected requests now raise `SwoopUpstreamError` again.** Google now also rejects RPCs with a bare status (`[9]` or `[13]`) that 0.7.0 did not recognize, so `search()` and `deals()` returned empty results and `explore()` raised a parse error. swoop now recognizes that form on every endpoint.

@@ -71,6 +71,7 @@ from .rpc import (
 
 import logging
 import os
+from dataclasses import replace
 from typing import Iterable, Optional
 
 from ._selection import (
@@ -109,11 +110,7 @@ def _filter_trip_options_by_flight_number(
             continue
         if itinerary_matches_flight(itinerary, carrier, number):
             filtered.append(option)
-    return SearchResult(
-        results=filtered,
-        price_range=result.price_range,
-        is_complete=result.is_complete,
-    )
+    return replace(result, results=filtered)
 
 
 def _validate_leg_search_inputs(

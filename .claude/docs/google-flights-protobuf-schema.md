@@ -28,7 +28,7 @@ For HTML/SSR pages, flight data is in `AF_initDataCallback({key: 'ds:1', data: [
 | **2** | Array[5]/null | **Best flights** — `[0]` = itinerary list. **Often null from RPC** — all results in `data[3]` instead | **Yes** — `[2][0]` |
 | **3** | Array[5] | **Other flights** — same structure as index 2 | **Yes** — `[3][0]` |
 | **4** | null | Unused | — |
-| **5** | Array[14]/null | **Price insights** — price level, typical/low/high prices, 60-day price history graph, calendar data. **Only available in HTML/SSR, null from RPC** | No |
+| **5** | Array[14]/null | **Price insights** — price level, current and typical fares, 60-day price history graph, calendar data. **Only on the public page, null from RPC** | **Yes** |
 | **6** | null | Unused | — |
 | **7** | Array[8] | **Filter metadata** — price range, alliances, airlines, connecting airports, duration range, stop options | **Partial** — `[7][0]` for price range |
 | **8** | null | Unused | — |
@@ -58,21 +58,24 @@ For HTML/SSR pages, flight data is in `AF_initDataCallback({key: 'ds:1', data: [
 
 ---
 
-## Price Insights (`data[5]`) — NOT CURRENTLY USED
+## Price Insights (`data[5]`)
 
-**⚠️ Only available in HTML/SSR responses, null from RPC endpoint.**
+**Only on the public page; null from the RPC.** Decoded into `PriceInsights`.
 
-This is the data behind Google Flights' "Price insights" panel. Not currently accessible via RPC.
+Checked live on 2026-12-21 against the page's own label on 12 searches: it read
+"typical" whenever `[1]` was between `[4]` and `[5]`, and "high" when it was above.
+`[4]` and `[5]` are not the lowest and highest fares seen: ORD-MIA had `[5]` = 90
+with a history that reached 115.
 
 | Index | Type | Meaning | Example |
 |-------|------|---------|---------|
-| **[0]** | int | **Price level indicator** — observed values: 1 (low), 3 (high), 5 (very high). Scale and exact breakpoints TBD | 3 |
-| **[1]** | [null, int] | **Current/typical price** (USD) | [null, 321] |
-| **[2]** | [null, int] | **Low price** for this route (USD) | [null, 264] |
-| **[3]** | [null, int] | **Price difference** from typical (negative = cheaper) | [null, -57] |
-| **[4]** | [null, int] | **Lowest price seen** in tracking window | [null, 225] |
-| **[5]** | [null, int] | **Highest price seen** in tracking window | [null, 395] |
-| **[6]** | int | **Flag** — always 1 in observed data | 1 |
+| **[0]** | int | **Price level** — 3 and 4 seen for "typical", 5 for "high" | 5 |
+| **[1]** | [null, int] | **Cheapest fare now** | [null, 318] |
+| **[2]** | [null, int] | **Typical fare** | [null, 221] |
+| **[3]** | [null, int] | `[2]` minus `[1]`, give or take 1; negative = dearer than typical | [null, -98] |
+| **[4]** | [null, int] | **Bottom of the typical band** | [null, 170] |
+| **[5]** | [null, int] | **Top of the typical band** | [null, 280] |
+| **[6]** | int | **Cabin** — 1 economy, 3 business, 4 first | 1 |
 | **[7]** | [int, [null, int]] | **Time period metadata** — first value may be months of history, second is delta or threshold | [5, [null, 35]] |
 | **[8-9]** | null | Unused | — |
 | **[10]** | Array | **Price history graph** — `[0]` contains array of `[timestamp_ms, price_usd]` pairs. Typically ~60 data points covering ~60 days | See below |
@@ -630,22 +633,10 @@ segment[13] = null                        # unused/reserved
 segment[14] = 3                          # constant
 ```
 
-### Calendar pricing and currency
+### Display currency
 
-`GetCalendarGrid`, `GetCalendarPicker`, and `GetCalendarGraph` use the same
-main filter block, including baggage, ceiling, routing, cabin, passengers,
-airlines, stops, basic-economy exclusion and separate-ticket exclusion.
-`GetCalendarGraph` is the working price-graph RPC on FlightsFrontendService.
-
-- Grid: `[null, filter_block, [departure_start, departure_end], [return_start, return_end]]`;
-  omit the return window for one-way pricing.
-- Picker/graph with a stay range:
-  `[null, filter_block, [window_start, window_end], null, [min_stay, max_stay]]`.
-- Outbound departure/arrival time windows belong only to the first segment.
-  Return departure limits are explicitly set on the return segment.
-- The `x-goog-ext-259736195-jspb` header carries display currency independently
-  of the country selected by the URL's `gl` parameter. Price ceilings use that
-  display currency.
+The `x-goog-ext-259736195-jspb` header carries the display currency, independently
+of the country in the URL's `gl` parameter. Public pages take `curr=` instead.
 
 ### GetBookingResults
 

@@ -286,8 +286,8 @@ class TestFrozenDataclassFields:
 
     def test_price_insights_fields(self):
         expected = {
-            "price_level", "typical_price", "low_price", "price_difference",
-            "lowest_seen", "highest_seen", "destination_city", "history",
+            "price_level", "current_price", "typical_price",
+            "typical_low", "typical_high", "destination_city", "history",
         }
         assert self._field_names(PriceInsights) == expected
 

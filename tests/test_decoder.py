@@ -27,6 +27,7 @@ from swoop.decoder import (
     _safe_tuple,
     decode_result,
 )
+from tests.factories import make_flight_segment
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +270,15 @@ class TestDecodeSegmentFromFixtures:
             assert y >= 2024
             assert 1 <= mo <= 12
             assert 1 <= d <= 31
+
+
+class TestSegmentCabin:
+    @pytest.mark.parametrize("raw,cabin", [
+        (1, "economy"), (2, "premium-economy"), (3, "business"), (4, "first"),
+        (None, None), (9, None), (True, None), ("3x", None),
+    ])
+    def test_cabin_class(self, raw, cabin):
+        assert _decode_segment(make_flight_segment(cabin=raw)).cabin_class == cabin
 
 
 class TestDecodeLayoverFromFixtures:

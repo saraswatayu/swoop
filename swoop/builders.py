@@ -27,6 +27,7 @@ CABIN_CLASS_MAP: dict[CabinClass, int] = {
     "business": 3,
     "first": 4,
 }
+CABIN_CLASS_NAMES: dict[int, CabinClass] = {number: name for name, number in CABIN_CLASS_MAP.items()}
 
 
 class SearchLeg:

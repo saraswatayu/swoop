@@ -315,6 +315,7 @@ def _itin_to_dict(itin, currency: Optional[str] = None) -> dict:
             "departure_date": _format_date_tuple(f.departure_date),
             "arrival_date": _format_date_tuple(f.arrival_date),
             "duration_minutes": f.travel_time,
+            "cabin_class": f.cabin_class,
             "legroom": f.legroom or None,
             "co2_grams": f.co2_grams,
         }

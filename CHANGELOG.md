@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`SwoopTransportError`** for a request that gets no response (timeout, DNS, dropped connection). It is a `SwoopError`, with the HTTP client's own exception as its cause. Before, that exception reached you as it was, and the CLI printed a traceback.
 
 - **`search_next_leg(selector)`** and `swoop next SELECTOR` list the flights you can take after a chosen one. A round-trip search lists outbound flights; this lists the returns for the one you pick, with trip totals.
+- **`Segment.cabin_class`** gives the cabin of each flight, also in JSON output. A business search can include a connecting flight in economy; Google already said so and swoop dropped it.
 
 ### Changed
 

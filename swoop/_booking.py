@@ -11,7 +11,7 @@ import logging
 import urllib.parse
 from typing import Any
 
-from .builders import CABIN_CLASS_MAP, ItinerarySummary
+from .builders import CABIN_CLASS_NAMES, ItinerarySummary
 from .decoder import BookingOption, _safe_get, raise_if_error_envelope
 
 logger = logging.getLogger(__name__)
@@ -386,9 +386,6 @@ def _classify_fare_family(brand_code: str, brand_label: str, *, is_basic: bool) 
     return "unknown"
 
 
-_CABIN_NUM_TO_BUCKET: dict[int, str] = {v: k for k, v in CABIN_CLASS_MAP.items()}
-
-
 def _cabin_bucket_from_brand_block(brand_block: list) -> str:
     """Extract cabin bucket from the numeric cabin class field in brand_block[6][0][0].
 
@@ -398,8 +395,8 @@ def _cabin_bucket_from_brand_block(brand_block: list) -> str:
     codeshare and OTA options that carry no brand text.
     """
     cabin_num = _safe_get(brand_block, [6, 0, 0])
-    if isinstance(cabin_num, int) and cabin_num in _CABIN_NUM_TO_BUCKET:
-        return _CABIN_NUM_TO_BUCKET[cabin_num]
+    if isinstance(cabin_num, int) and cabin_num in CABIN_CLASS_NAMES:
+        return CABIN_CLASS_NAMES[cabin_num]
     return "unknown"
 
 

@@ -301,8 +301,12 @@ def search_trip_options(
     time_budget = time_budget if time_budget is not None else TIME_BUDGET_SECONDS
 
     exclude_basic = cabin == "economy" and not include_basic_economy
+    # The beam follows only the first few flights of each leg, so give it the
+    # short list, which Google has already ranked.
+    every_flight = len(request_legs) <= 2
     first_pass = _search_from_legs(
         request_legs,
+        every_flight=every_flight,
         cabin=cabin,
         passengers=passengers,
         sort=sort,
@@ -365,6 +369,7 @@ def search_trip_options(
             try:
                 stage_result = _search_from_legs(
                     staged_legs,
+                    every_flight=every_flight,
                     cabin=cabin,
                     passengers=passengers,
                     sort=sort,
@@ -650,8 +655,8 @@ def price_selected_trip(
                 transport=transport,
             )
             rpc_calls += 1
-        except SwoopUpstreamError:
-            # A Google outage during the bookable-price lookup must surface, not
+        except (SwoopTransportError, SwoopUpstreamError):
+            # An outage during the bookable-price lookup must surface, not
             # silently fall back to the unverified search estimate — the price
             # docstrings promise SwoopUpstreamError. Other booking failures
             # (parse, transient HTTP) stay best-effort and degrade to base_price.

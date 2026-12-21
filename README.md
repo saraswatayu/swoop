@@ -480,7 +480,7 @@ Search Google Flights and return a `SearchResult`.
 | `beam_width` | `int \| None` | `None` | Candidate prefixes per stage (multi-leg only) |
 | `time_budget` | `int \| None` | `None` | Seconds before beam search stops exploring (multi-leg only) |
 
-Returns `SearchResult`. Empty results mean no matches were found. Prices in search results are shopping totals.
+Returns `SearchResult`. Empty results mean no matches were found; with `flight_number` and `is_complete=False`, the flight may still be on sale. Prices in search results are shopping totals.
 
 ### `search_legs(legs, **kwargs)`
 

@@ -166,6 +166,7 @@ def _build_filters_from_legs(
     passengers: Passengers = Passengers(),
     sort: int = SORT_TOP,
     exclude_basic_economy: bool = False,
+    every_flight: bool = True,
 ) -> list[Any]:
     """Build the shopping filters payload from normalized leg definitions."""
     seat_type = CABIN_CLASS_MAP.get(cabin, 1)
@@ -206,10 +207,7 @@ def _build_filters_from_legs(
             1 if exclude_basic_economy else None,    # [28] exclude basic economy
         ],
         sort,                                        # sort order
-        # 1 = every flight, 0 = the short list Google shows before "View more
-        # flights". A multi-city search follows only the first few candidates,
-        # so it keeps the short list, which Google has already ranked.
-        1 if len(legs) <= 2 else 0,
+        1 if every_flight else 0,                    # 0 = the short list above "View more flights"
         0,                                           # constant
         2,                                           # constant
     ]
@@ -245,6 +243,7 @@ def _search_from_legs(
     sort: int = SORT_DEPARTURE_TIME,
     transport: TransportConfig = TransportConfig(),
     exclude_basic_economy: bool = False,
+    every_flight: bool = True,
     retain_raw: bool = True,
 ) -> Optional[RawSearchResult]:
     """Search Google Flights from normalized leg definitions."""
@@ -254,6 +253,7 @@ def _search_from_legs(
         passengers=passengers,
         sort=sort,
         exclude_basic_economy=exclude_basic_economy,
+        every_flight=every_flight,
     )
     encoded_body = _encode_f_req_payload(filters)
 

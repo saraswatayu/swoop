@@ -83,3 +83,13 @@ def test_multi_city_survives_one_lost_branch(monkeypatch, bad_branches, kept):
     else:
         result = _selection.search_trip_options(_three_legs())
         assert len(result.results) == kept and not result.is_complete
+
+
+def test_a_lost_booking_lookup_is_not_an_estimate(monkeypatch):
+    def lost(*_args, **_kwargs):
+        raise SwoopTransportError("dropped")
+
+    monkeypatch.setattr(_selection, "get_trip_booking_results", lost)
+    legs = [{"origin": "JFK", "destination": "LAX", "date": "2030-01-01"}]
+    with pytest.raises(SwoopTransportError):
+        _selection.price_selected_trip(legs, [make_simple_itinerary(date="2030-01-01")])

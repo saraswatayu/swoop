@@ -79,8 +79,12 @@ def detect_error_envelope(frame: Any) -> Optional[Tuple[int, Optional[str]]]:
         ["wrb.fr", null, null, null, null,
          [13, null, [["type.googleapis.com/travel.frontend.flights.ErrorResponse", ...]]]]
 
-    The leading int (``13`` here) is a gRPC status code (13 = INTERNAL). Returns
-    ``(grpc_code, type_url)`` when such a block is present, else ``None``.
+    The leading int (``13`` here) is a gRPC status code (13 = INTERNAL). Google
+    also sends a compact form with the status alone and no type URL::
+
+        ["wrb.fr", null, null, null, null, [9]]
+
+    Returns ``(grpc_code, type_url)`` when either is present, else ``None``.
 
     Shared by every RPC parser (shopping, booking, deals, explore) so a Google
     outage surfaces as :class:`~swoop.exceptions.SwoopUpstreamError` on all
@@ -102,6 +106,10 @@ def detect_error_envelope(frame: Any) -> Optional[Tuple[int, Optional[str]]]:
         type_url = _safe_get(element, [2, 0, 0])
         if isinstance(type_url, str) and type_url.endswith(".ErrorResponse"):
             return code, type_url
+    if _safe_get(frame, [0]) == "wrb.fr" and _safe_get(frame, [2]) is None:
+        status = _safe_get(frame, [5])
+        if isinstance(status, list) and len(status) == 1 and type(status[0]) is int and status[0] != 0:
+            return status[0], None
     return None
 
 

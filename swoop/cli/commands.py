@@ -315,12 +315,12 @@ def search_cmd(
 
     \b
     Examples:
-      swoop search JFK LAX 2026-06-15
-      swoop search JFK LAX 2026-06-15 --nonstop --sort cheapest
-      swoop search JFK LAX 2026-06-15 -r 2026-06-22 --cabin business
-      swoop search --leg JFK LAX 2026-06-15 --leg LAX SFO 2026-06-18
-      swoop search JFK LAX 2026-06-15 --show-price-commands
-      swoop search JFK LAX 2026-06-15 -o json -q | jq '.results[0]'
+      swoop search JFK LAX 2027-06-15
+      swoop search JFK LAX 2027-06-15 --nonstop --sort cheapest
+      swoop search JFK LAX 2027-06-15 -r 2027-06-22 --cabin business
+      swoop search --leg JFK LAX 2027-06-15 --leg LAX SFO 2027-06-18
+      swoop search JFK LAX 2027-06-15 --show-price-commands
+      swoop search JFK LAX 2027-06-15 -o json -q | jq '.results[0]'
     """
     from swoop.exceptions import SwoopError
 
@@ -508,12 +508,12 @@ def price_cmd(
 
     \b
     Shorthand syntax:
-      swoop price JFK LAX --depart 2026-06-15 DL2300
-      swoop price JFK LAX --depart 2026-06-15 DL2300 --return 2026-06-22 DL2301
+      swoop price JFK LAX --depart 2027-06-15 DL2300
+      swoop price JFK LAX --depart 2027-06-15 DL2300 --return 2027-06-22 DL2301
 
     \b
     Explicit leg syntax (--leg):
-      swoop price --leg JFK LAX 2026-06-15 DL2300 --leg LAX JFK 2026-06-22 DL2301
+      swoop price --leg JFK LAX 2027-06-15 DL2300 --leg LAX JFK 2027-06-22 DL2301
 
     \b
     Selector syntax (from search --show-price-commands or -o json):
@@ -794,9 +794,6 @@ def deals_cmd(
         stops = 0
 
     pax = swoop.Passengers(adults=passengers)
-    transport = swoop.TransportConfig(
-        timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy,
-    )
 
     # Multi-origin: comma-separated string → list of IATAs.
     origin_arg: str | list[str]
@@ -857,7 +854,9 @@ def deals_cmd(
                 region=parsed_region,
                 max_price=max_price,
                 min_discount_pct=min_discount,
-                transport=transport,
+                transport=swoop.TransportConfig(
+                    timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy,
+                ),
             )
         except ValueError as e:
             err.print(f"[red]Error: {e}[/red]")
@@ -898,7 +897,6 @@ def deals_cmd(
 @click.option("--trip-length", type=str, default=None,
               help="Trip length range MIN-MAX nights (e.g. 5-10). Roundtrip only. Client-side filter.")
 @click.option("--country", type=str, default=None, help="Point-of-sale country code.")
-@click.option("--currency", type=str, default=None, help="Display currency (e.g. EUR), independent of --country.")
 @click.option("--proxy", type=str, default=None, help="HTTP/SOCKS5 proxy URL.")
 @click.option("--timeout", type=int, default=90, show_default=True, help="HTTP timeout in seconds.")
 @click.option("--retries", type=int, default=2, show_default=True, help="Retries on rate limit.")
@@ -908,7 +906,7 @@ def deals_cmd(
 def explore_cmd(
     ctx, origin, cabin, one_way, nonstop, max_stops, passengers,
     dest_whitelist, dest_blacklist, region_name, trip_length,
-    country, currency, proxy, timeout, retries,
+    country, proxy, timeout, retries,
     limit, output_format, no_color, quiet, verbose,
 ):
     """Discover destinations you could fly to from an airport.
@@ -936,7 +934,7 @@ def explore_cmd(
 
     stops = 0 if nonstop else max_stops
     pax = swoop.Passengers(adults=passengers)
-    transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy)
+    transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, proxy=proxy)
 
     parsed_trip_length = _parse_trip_length(trip_length, err=err, ctx=ctx)
 

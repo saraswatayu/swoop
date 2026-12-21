@@ -62,7 +62,10 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 | Deals API ignores time-window restrictions | Slot 2 of the segment is honored by `search()` but not by `GetFlightDealsStreaming` — no point exposing it. |
 | Basic-economy in deals defaults to excluded | `include_basic_economy=False` mirrors `search()` to prevent the "$200 to Lisbon" no-carry-on surprise. Probed: slot 28 of the inner payload toggles it. |
 | `*` airline code in deals = multi-airline | Sentinel value Google returns when the deal spans multiple carriers; preserved as a single-element list in `Deal.airlines`. |
-| Explore RPC returns no prices | `GetExploreDestinations` is metadata-only (verified live: 0 `$`/`USD` in the response). The map's prices come from a separate client-side path. Use `price_explore()` to price a destination, or `deals()` for priced discovery. |
+| RPC answers `["wrb.fr",null,null,null,null,[9]]` | Google rejected the request (bare gRPC status; `[13]` also seen). `detect_error_envelope` turns it into `SwoopUpstreamError`. `search()` and `deals()` then try the public page through `_page.py`; booking, explore and 3+ leg searches raise. |
+| Booking page redirects to `/sgsync` ("Verifying...") | A bot check. swoop stops there by design; do not reset cookies or forge a BotGuard signature to pass it. |
+| Public page has null flight lists | Seen for multi-city trips and some parties with children. It is not proof of "no flights", so `_search_from_legs` re-raises the rejection. |
+| `explore()` exposes no prices | The parser drops them. `GetExploreDestinations` streams a second chunk with fares at `inner[4][0]`, keyed by place id (see `tests/fixtures/responses/explore/`). Until that is decoded, use `price_explore()` or `deals()`. |
 | Explore result count = geographic scope | Not a fixed count. The IATA-origin form returns a regional subset (~24 from JFK); a Google place_id origin + flag `4` returns the full worldwide set (~85). place_id resolution is a documented future enhancement; canary asserts `>= 1`. |
 | Explore supports one-way | Unlike deals (roundtrip-only), `GetExploreDestinations` honors `trip_type=2` with a single segment — verified live. `one_way=True` → each `ExploreDestination.return_date` is `None`. |
 
@@ -80,6 +83,7 @@ swoop/
 ├── _deals.py         # Deals endpoint — session, payload, streaming response parser
 ├── _deals_filter.py  # Client-side filter pipeline applied to parsed Deal lists
 ├── _deals_watch.py   # Persistent deals watcher — diff + JSON snapshot save/load
+├── _page.py          # Public-page source for search and deals when Google rejects the RPC
 ├── _explore.py       # Explore endpoint — destination discovery (GetExploreDestinations); metadata only, no prices; caches bl/f.sid session params
 ├── _explore_filter.py # Client-side filter pipeline applied to parsed ExploreDestination lists
 ├── _regions.py       # Region enum + ISO country → region table (airportsdata-backed)
@@ -98,7 +102,7 @@ swoop/
 
 **Trip search flow:** `search()` / `search_legs()` → `_selection.search_trip_options()` → staged Google RPC passes → `SearchResult`
 
-**Low-level flow:** `search_raw()` → Google RPC → `decoder.decode_result()` → `RawSearchResult`
+**Low-level flow:** `search_raw()` → Google RPC (or `_page.load_after_rejection()` if rejected) → `decoder.decode_result()` → `RawSearchResult`
 
 **CLI flow:** `swoop search` → `commands.search_cmd()` → `swoop.search()` / `swoop.search_legs()` → `formatters.format_search_table()`
 
@@ -128,6 +132,7 @@ swoop/
 | `_deals.py` | Deals endpoint client — session, payload builder, streaming response parser. Payload slot indexing mirrors `rpc._build_request`. |
 | `_deals_filter.py` | `filter_deals()` — single-pass AND-style client-side filter (`depart_window`, `trip_length`, `destinations`, `region`, `max_price`, `min_discount_pct`) |
 | `_deals_watch.py` | `diff_deals()`, `watch_deals()`, atomic `save_snapshot()` / `load_snapshot()` for JSON-backed deals tracking |
+| `_page.py` | `load_after_rejection()` — turns an RPC filter block into a page URL, checks the page ran that search, returns its `ds:1` payload or re-raises the rejection |
 | `_explore.py` | Explore endpoint client — `fetch_explore()`, payload builder, nested-list parser. Metadata only (no prices); supports one-way + roundtrip; caches bl/f.sid session params with parse-failure invalidation. |
 | `_explore_filter.py` | `filter_explore()` — single-pass AND-style client-side filter (`destinations`, `exclude_destinations`, `region`, `trip_length`); mirrors `_deals_filter`. |
 | `_regions.py` | `Region` enum + ISO 2-letter country → region static table; `region_for_iata()` bridges via `airportsdata` |

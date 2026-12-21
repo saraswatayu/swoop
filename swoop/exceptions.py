@@ -7,9 +7,9 @@ point follows one rule: **a failure the caller must act on is observable — as 
 typed exception or in the return value — never as a silent empty result or a log
 line.** The specifics:
 
-1. Single-shot calls raise. A structured upstream rejection (an HTTP 200 whose
-   body carries a ``travel.frontend.flights.ErrorResponse`` envelope with a gRPC
-   status code) on a one-fetch call — ``search``, ``search_raw``,
+1. Single-shot calls raise. An upstream rejection (an HTTP 200 whose body
+   carries a gRPC status code, alone or in a
+   ``travel.frontend.flights.ErrorResponse`` envelope) on a one-fetch call — ``search``, ``search_raw``,
    ``search_legs``, ``check_price``, ``price_selector``, ``price_legs``,
    ``deals``, ``explore``, ``get_booking_results`` — raises
    :class:`SwoopUpstreamError`. A genuinely
@@ -29,7 +29,10 @@ line.** The specifics:
    upstream ErrorResponse codes are surfaced (with ``grpc_code``) so a caller
    can apply its own retry rather than swoop hard-coding one — a default that
    retried during a broad outage would turn a fleet of clients into a retry
-   storm and deepen the upstream's gating of everyone.
+   storm and deepen the upstream's gating of everyone. ``search`` and ``deals``
+   make one attempt at a different source first: the public Google Flights page,
+   which carries the same data. The rejection is raised if that page is a bot
+   check, is empty, or ran a different search.
 
 ``SwoopUpstreamError.grpc_code`` carries the status; ``_GRPC_CODE_NAMES`` labels
 the known codes.

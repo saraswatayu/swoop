@@ -57,6 +57,9 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 | Roundtrip booking price | GetBookingResults return price IS the roundtrip total — don't sum outbound + return |
 | OTA sellers can be session-trust-gated | One seller back ≠ "no OTAs exist." On some routes (esp. domestic/ULCC like F9, TO) Google gates the OTA list behind session trust (signed-in account, residential IP, BotGuard `X-Goog-BatchExecute-Bgr` signature). swoop is signature-free, so it returns the unauthenticated view — verified identical to a signed-out Chrome (SFO→MNL=14 sellers, TLS→ALG=1). Reproduce with `scripts/replicate_ota_gating.py`. Signed transport is PR-welcome, not built. |
 | Search returns ~25 flights of 100+ | `filters[3]` picks the list: `0` = the short one above "View more flights", `1` = every flight. Only the multi-city beam search sends `0`, because it needs Google's ranking. The public page always has the short list, so `is_complete=False` there. |
+| Bags: totals for the party, one per seat | `filters[10] = [carry_on, checked]`. Google silently cuts a count above one of each per seat, so `Passengers` refuses it. Search and `GetBookingResults` both add the bag fees. |
+| Limits sit in the segment | `segment[7] = [max minutes]`, `[11]` / `[12]` = shortest / longest layover in minutes. Slots 9 and 10 (connect only at / never at an airport) work too but swoop does not expose them. |
+| Calendar RPCs are not worth calling | `GetCalendarGraph` / `GetCalendarPicker` / `GetCalendarGrid` take `[None, filters, [start, end], None, [min_nights, max_nights]]` and hold 180 days, but Google rejects nearly every unsigned call (2026-12-21: 36 of 36 from a home IP, about 8 in 10 or more from a server) and no public page carries the data. |
 | `data[2]` (best flights) often null from RPC | All results come in `data[3]` instead |
 | Deals API is roundtrip-only | Upstream ignores `trip_type=2`; deals always come back with a return date. For one-way exploration use `search()` with explicit destination. |
 | Deals API ignores payload dates | Server picks its own ~4-month forward window; `depart_window` is enforced client-side in `_deals_filter.filter_deals`. |
@@ -80,7 +83,7 @@ swoop/
 ├── models.py         # Public trip-level + deals + explore models (SearchResult, TripOption, TripLeg, PriceResult, Deal, DealsResult, DealsDiff, PriceChange, ExploreDestination, ExploreResult)
 ├── rpc.py            # HTTP client — builds requests, calls Google Flights RPC, shared _post_with_retry
 ├── _selection.py     # Staged trip search, selector encoding, selector-based trip pricing helpers
-├── builders.py       # Protobuf request builders (filters, segments, SearchLeg)
+├── builders.py       # SearchLeg, cabin numbers, ItinerarySummary price token
 ├── decoder.py        # Response decoder — nested lists → dataclasses
 ├── _deals.py         # Deals endpoint — session, payload, streaming response parser
 ├── _deals_filter.py  # Client-side filter pipeline applied to parsed Deal lists
@@ -95,7 +98,7 @@ swoop/
 ├── exceptions.py     # Custom exceptions
 ├── flights.proto     # Protobuf schema (ItinerarySummary)
 ├── flights_pb2.py    # Generated protobuf code (excluded from pyright)
-├── flights_pb2.pyi   # Hand-written type stub for flights_pb2 (covers what builders.py touches)
+├── flights_pb2.pyi   # Hand-written type stub for flights_pb2 (covers what builders.py and _page.py touch)
 └── cli/
     ├── __init__.py   # Click group, main() entry point
     ├── commands.py   # search_cmd, next_cmd, price_cmd, deals_cmd, explore_cmd definitions
@@ -132,7 +135,7 @@ swoop/
 | `models.py` | Public trip-level + deals dataclasses: `SearchResult`, `TripOption`, `TripLeg`, `PriceResult`, `Deal`, `DealsResult`, `DealsDiff`, `PriceChange`, etc. |
 | `_selection.py` | Staged multi-leg expansion, selector encode/decode, selector-based trip pricing |
 | `rpc.py` | RPC client, HTTP transport, request building, shared `_post_with_retry` |
-| `builders.py` | Protobuf filter/segment builders |
+| `builders.py` | `SearchLeg`, cabin numbers, `ItinerarySummary` price token |
 | `decoder.py` | Response decoding and low-level `RawSearchResult` / itinerary dataclasses |
 | `_deals.py` | Deals endpoint client — session, payload builder, streaming response parser. Payload slot indexing mirrors `rpc._build_request`. |
 | `_deals_filter.py` | `filter_deals()` — single-pass AND-style client-side filter (`depart_window`, `trip_length`, `destinations`, `region`, `max_price`, `min_discount_pct`) |

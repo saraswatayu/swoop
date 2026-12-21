@@ -16,6 +16,7 @@ from ._validate import (
     validate_cabin,
     validate_date,
     validate_time_range,
+    validate_trip_limits,
 )
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
 from .exceptions import SwoopError, SwoopTransportError, SwoopUpstreamError
@@ -63,6 +64,9 @@ def _selector_query_leg(leg: dict[str, Any]) -> dict[str, Any]:
         "latest_departure",
         "earliest_arrival",
         "latest_arrival",
+        "max_duration",
+        "min_layover",
+        "max_layover",
     )
     payload = {key: v for key in keys if (v := leg.get(key)) is not None}
     if payload.get("airlines") is not None:
@@ -99,6 +103,8 @@ def encode_trip_selector(
             "children": passengers.children,
             "infants_in_seat": passengers.infants_in_seat,
             "infants_on_lap": passengers.infants_on_lap,
+            "carry_on_bags": passengers.carry_on_bags,
+            "checked_bags": passengers.checked_bags,
         },
         "include_basic_economy": include_basic_economy,
         "sort": sort,
@@ -126,6 +132,8 @@ def decode_trip_selector(selector: str) -> dict[str, Any]:
             children=pax.get("children", 0),
             infants_in_seat=pax.get("infants_in_seat", 0),
             infants_on_lap=pax.get("infants_on_lap", 0),
+            carry_on_bags=pax.get("carry_on_bags", 0),
+            checked_bags=pax.get("checked_bags", 0),
         )
     else:
         # Old selectors with flat keys
@@ -473,6 +481,7 @@ def _validate_selector(payload: dict[str, Any]) -> None:
         validate_time_range(leg.get("latest_departure"), "latest_departure", 1, 24)
         validate_time_range(leg.get("earliest_arrival"), "earliest_arrival", 0, 23)
         validate_time_range(leg.get("latest_arrival"), "latest_arrival", 1, 24)
+        validate_trip_limits(leg.get("max_duration"), leg.get("min_layover"), leg.get("max_layover"))
         stops, airlines = leg.get("max_stops"), leg.get("airlines") or []
         _require(stops is None or (type(stops) is int and stops >= 0), "stop filter")
         _require(isinstance(airlines, list) and all(isinstance(a, str) for a in airlines), "airline filter")

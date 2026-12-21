@@ -71,138 +71,6 @@ def _parse_trip_length(trip_length, *, err, ctx: click.Context) -> Optional[tupl
     return (lo, hi)
 
 
-def _run_search(
-    origin, destination, date, *,
-    return_date, cabin, passengers, children, infants_in_seat, infants_on_lap,
-    sort, nonstop, max_stops,
-    airline, flight_number, include_basic,
-    depart_after, depart_before, arrive_after, arrive_before,
-    return_depart_after, return_depart_before,
-    timeout, retries,
-    country, proxy,
-    max_results, beam_width, time_budget,
-    currency=None,
-):
-    """Run swoop.search() with the given parameters. Returns the result."""
-    import swoop
-
-    stops = max_stops
-    if nonstop:
-        stops = 0
-
-    sort_val = SORT_MAP.get(sort, swoop.SORT_DEPARTURE_TIME)
-    airlines = list(airline) if airline else None
-
-    pax = swoop.Passengers(
-        adults=passengers,
-        children=children,
-        infants_in_seat=infants_in_seat,
-        infants_on_lap=infants_on_lap,
-    )
-
-    transport = swoop.TransportConfig(
-        timeout=timeout,
-        retries=retries,
-        country=country,
-        currency=currency,
-        proxy=proxy,
-    )
-
-    return swoop.search(
-        origin,
-        destination,
-        date,
-        return_date=return_date,
-        cabin=cabin,
-        passengers=pax,
-        sort=sort_val,
-        max_stops=stops,
-        airlines=airlines,
-        flight_number=flight_number,
-        include_basic_economy=include_basic,
-        earliest_departure=depart_after,
-        latest_departure=depart_before,
-        earliest_arrival=arrive_after,
-        latest_arrival=arrive_before,
-        return_earliest_departure=return_depart_after,
-        return_latest_departure=return_depart_before,
-        transport=transport,
-        max_results=max_results,
-        beam_width=beam_width,
-        time_budget=time_budget,
-    )
-
-
-def _run_search_legs(
-    legs,
-    *,
-    cabin,
-    passengers,
-    children,
-    infants_in_seat,
-    infants_on_lap,
-    sort,
-    nonstop,
-    max_stops,
-    airline,
-    include_basic,
-    timeout,
-    retries,
-    country,
-    proxy,
-    max_results,
-    beam_width,
-    time_budget,
-    currency=None,
-):
-    """Run swoop.search_legs() with global CLI filters applied to each leg."""
-    import swoop
-
-    stops = max_stops
-    if nonstop:
-        stops = 0
-
-    sort_val = SORT_MAP.get(sort, swoop.SORT_DEPARTURE_TIME)
-    airlines = list(airline) if airline else None
-    search_legs = [
-        swoop.SearchLeg(
-            date=leg_date,
-            from_airport=leg_origin,
-            to_airport=leg_destination,
-            max_stops=stops,
-            airlines=airlines,
-        )
-        for leg_origin, leg_destination, leg_date in legs
-    ]
-
-    pax = swoop.Passengers(
-        adults=passengers,
-        children=children,
-        infants_in_seat=infants_in_seat,
-        infants_on_lap=infants_on_lap,
-    )
-
-    transport = swoop.TransportConfig(
-        timeout=timeout,
-        retries=retries,
-        country=country,
-        currency=currency,
-        proxy=proxy,
-    )
-
-    return swoop.search_legs(
-        search_legs,
-        cabin=cabin,
-        passengers=pax,
-        sort=sort_val,
-        include_basic_economy=include_basic,
-        transport=transport,
-        max_results=max_results,
-        beam_width=beam_width,
-        time_budget=time_budget,
-    )
-
-
 def _shell_quote_force(value):
     """Return a POSIX-safe single-quoted shell literal."""
     text = str(value)
@@ -269,6 +137,8 @@ def _search_options(f):
         click.option("--children", type=int, default=0, show_default=True, help="Number of children (2-11)."),
         click.option("--infants-in-seat", type=int, default=0, show_default=True, help="Number of infants in seat."),
         click.option("--infants-on-lap", type=int, default=0, show_default=True, help="Number of infants on lap."),
+        click.option("--carry-on", "carry_on_bags", type=int, default=0, show_default=True, help="Carry-on bags to include in the price (whole party)."),
+        click.option("--checked-bags", type=int, default=0, show_default=True, help="Checked bags to include in the price (whole party)."),
         # Filters
         click.option("-n", "--nonstop", is_flag=True, default=False, help="Nonstop flights only."),
         click.option("--max-stops", type=click.IntRange(0, 2), default=None, help="Max stops (0, 1, or 2)."),
@@ -282,6 +152,10 @@ def _search_options(f):
         click.option("--arrive-before", type=click.IntRange(1, 24), default=None, help="Latest arrival hour (1-24)."),
         click.option("--return-depart-after", type=click.IntRange(0, 23), default=None, help="Return departure window start."),
         click.option("--return-depart-before", type=click.IntRange(1, 24), default=None, help="Return departure window end."),
+        # Trip limits
+        click.option("--max-duration", type=click.IntRange(1), default=None, help="Longest travel time each way, in minutes."),
+        click.option("--min-layover", type=click.IntRange(1), default=None, help="Shortest layover, in minutes."),
+        click.option("--max-layover", type=click.IntRange(1), default=None, help="Longest layover, in minutes."),
         # Advanced
         click.option("--max-results", type=int, default=None, help="Max trip combinations for beam search (multi-city)."),
         click.option("--beam-width", type=int, default=None, help="Beam search width (multi-city)."),
@@ -328,6 +202,7 @@ def search_cmd(
     ctx, origin, destination, date,
     leg,
     return_date, cabin, passengers, children, infants_in_seat, infants_on_lap,
+    carry_on_bags, checked_bags, max_duration, min_layover, max_layover,
     sort, nonstop, max_stops,
     airline, flight_number, include_basic,
     depart_after, depart_before, arrive_after, arrive_before,
@@ -348,6 +223,7 @@ def search_cmd(
       swoop search JFK LAX 2027-06-15 --show-price-commands
       swoop search JFK LAX 2027-06-15 -o json -q | jq '.results[0]'
     """
+    import swoop
     from swoop.exceptions import SwoopError
 
     configure_verbose_logging(ctx, verbose)
@@ -398,36 +274,53 @@ def search_cmd(
     spinner = err.status("[bold]Searching flights...[/bold]") if (not quiet and output_format == "table") else nullcontext()
     with spinner:
         try:
-            if has_leg:
-                result = _run_search_legs(
-                    leg,
-                    cabin=cabin, passengers=passengers,
-                    children=children, infants_in_seat=infants_in_seat,
+            search_options = {
+                "cabin": cabin,
+                "passengers": swoop.Passengers(
+                    adults=passengers,
+                    children=children,
+                    infants_in_seat=infants_in_seat,
                     infants_on_lap=infants_on_lap,
-                    sort=sort, nonstop=nonstop, max_stops=max_stops,
-                    airline=airline, include_basic=include_basic,
-                    timeout=timeout, retries=retries,
-                    country=country, currency=currency, proxy=proxy,
-                    max_results=max_results, beam_width=beam_width,
-                    time_budget=time_budget,
+                    carry_on_bags=carry_on_bags,
+                    checked_bags=checked_bags,
+                ),
+                "sort": SORT_MAP[sort],
+                "include_basic_economy": include_basic,
+                "transport": swoop.TransportConfig(
+                    timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy
+                ),
+                "max_results": max_results,
+                "beam_width": beam_width,
+                "time_budget": time_budget,
+            }
+            leg_filters = {
+                "max_stops": 0 if nonstop else max_stops,
+                "airlines": list(airline) or None,
+                "max_duration": max_duration,
+                "min_layover": min_layover,
+                "max_layover": max_layover,
+            }
+            if has_leg:
+                result = swoop.search_legs(
+                    [
+                        swoop.SearchLeg(from_airport=leg_origin, to_airport=leg_dest, date=leg_date, **leg_filters)
+                        for leg_origin, leg_dest, leg_date in leg
+                    ],
+                    **search_options,
                 )
             else:
-                result = _run_search(
+                result = swoop.search(
                     origin, destination, date,
-                    return_date=return_date, cabin=cabin, passengers=passengers,
-                    children=children, infants_in_seat=infants_in_seat,
-                    infants_on_lap=infants_on_lap,
-                    sort=sort, nonstop=nonstop, max_stops=max_stops,
-                    airline=airline, flight_number=flight_number,
-                    include_basic=include_basic,
-                    depart_after=depart_after, depart_before=depart_before,
-                    arrive_after=arrive_after, arrive_before=arrive_before,
-                    return_depart_after=return_depart_after,
-                    return_depart_before=return_depart_before,
-                    timeout=timeout, retries=retries,
-                    country=country, currency=currency, proxy=proxy,
-                    max_results=max_results, beam_width=beam_width,
-                    time_budget=time_budget,
+                    return_date=return_date,
+                    flight_number=flight_number,
+                    earliest_departure=depart_after,
+                    latest_departure=depart_before,
+                    earliest_arrival=arrive_after,
+                    latest_arrival=arrive_before,
+                    return_earliest_departure=return_depart_after,
+                    return_latest_departure=return_depart_before,
+                    **leg_filters,
+                    **search_options,
                 )
         except ValueError as e:
             err.print(f"[red]Error: {e}[/red]")
@@ -554,6 +447,8 @@ def next_cmd(
 @click.option("--children", type=int, default=0, show_default=True, help="Number of children (2-11).")
 @click.option("--infants-in-seat", type=int, default=0, show_default=True, help="Number of infants in seat.")
 @click.option("--infants-on-lap", type=int, default=0, show_default=True, help="Number of infants on lap.")
+@click.option("--carry-on", "carry_on_bags", type=int, default=0, show_default=True, help="Carry-on bags to include in the price (whole party).")
+@click.option("--checked-bags", type=int, default=0, show_default=True, help="Checked bags to include in the price (whole party).")
 @click.option("--max-stops", type=click.IntRange(0, 2), default=None)
 @click.option("--include-basic", is_flag=True, default=False, help="Include basic economy fares.")
 @click.option("--country", type=str, default=None, help="Point-of-sale country code (e.g. GB, DE). Affects currency and fares.")
@@ -568,6 +463,7 @@ def price_cmd(
     selector,
     depart, return_leg, leg, cabin, passengers,
     children, infants_in_seat, infants_on_lap,
+    carry_on_bags, checked_bags,
     max_stops, include_basic,
     country, currency, proxy,
     timeout, retries,
@@ -620,7 +516,7 @@ def price_cmd(
         return
 
     if has_selector:
-        if max_stops is not None or cabin != "economy" or passengers != 1 or include_basic:
+        if max_stops is not None or cabin != "economy" or passengers != 1 or include_basic or carry_on_bags or checked_bags:
             err.print("[red]Error: --selector is self-contained and cannot be combined with pricing overrides.[/red]")
             ctx.exit(2)
             return
@@ -683,17 +579,20 @@ def price_cmd(
     spinner = err.status("[bold]Checking price...[/bold]") if (not quiet and output_format == "table") else nullcontext()
     try:
         with spinner:
+            transport = swoop.TransportConfig(
+                timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy
+            )
+            pax = swoop.Passengers(
+                adults=passengers,
+                children=children,
+                infants_in_seat=infants_in_seat,
+                infants_on_lap=infants_on_lap,
+                carry_on_bags=carry_on_bags,
+                checked_bags=checked_bags,
+            )
             if has_selector:
-                transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy)
                 result = swoop.price_selector(selector, transport=transport)
             elif has_leg:
-                pax = swoop.Passengers(
-                    adults=passengers,
-                    children=children,
-                    infants_in_seat=infants_in_seat,
-                    infants_on_lap=infants_on_lap,
-                )
-                transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy)
                 result = swoop.price_legs(
                     [
                         swoop.SelectedLeg(
@@ -712,13 +611,6 @@ def price_cmd(
             else:
                 assert depart is not None  # has_depart guards this branch
                 assert origin is not None and destination is not None
-                pax = swoop.Passengers(
-                    adults=passengers,
-                    children=children,
-                    infants_in_seat=infants_in_seat,
-                    infants_on_lap=infants_on_lap,
-                )
-                transport = swoop.TransportConfig(timeout=timeout, retries=retries, country=country, currency=currency, proxy=proxy)
                 result = swoop.check_price(
                     depart[1],
                     origin=origin,

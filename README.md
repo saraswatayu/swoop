@@ -257,6 +257,23 @@ results = search(
 )
 ```
 
+### Bags, Travel Time and Layovers
+
+```python
+from swoop import Passengers, price_selector, search
+
+results = search(
+    "JFK", "LAX", "2027-06-15",
+    passengers=Passengers(adults=2, carry_on_bags=2, checked_bags=1),
+    max_duration=600,  # at most 10 hours of travel each way
+    min_layover=60,
+    max_layover=180,
+)
+price = price_selector(results.results[0].selector)  # includes the same bags
+```
+
+Bag counts are for the whole party, at most one of each kind per seat, because Google ignores any more. The limits are in minutes and keep nonstop flights. On the command line, use `--carry-on`, `--checked-bags`, `--max-duration`, `--min-layover` and `--max-layover`.
+
 ### Country and Currency
 
 ```python
@@ -466,7 +483,7 @@ Search Google Flights and return a `SearchResult`.
 | `date` | `str` | required | Departure date (`YYYY-MM-DD`) |
 | `return_date` | `str \| None` | `None` | Return date for roundtrip |
 | `cabin` | `str` | `"economy"` | `economy`, `premium-economy`, `business`, `first` |
-| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0)` |
+| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0, carry_on_bags=0, checked_bags=0)` |
 | `max_stops` | `int \| None` | `None` | `None`=any, `0`=nonstop, `1`=1 stop, `2`=2 stops |
 | `sort` | `int` | `SORT_DEPARTURE_TIME` | Sort order constant |
 | `airlines` | `list[str] \| None` | `None` | Filter by airline codes |
@@ -475,6 +492,8 @@ Search Google Flights and return a `SearchResult`.
 | `earliest_departure`, `latest_departure` | `int \| None` | `None` | Departure hours: `0`–`23` and `1`–`24` |
 | `earliest_arrival`, `latest_arrival` | `int \| None` | `None` | Arrival hours: `0`–`23` and `1`–`24` |
 | `return_earliest_departure`, `return_latest_departure` | `int \| None` | `None` | Departure hours for the return flight |
+| `max_duration` | `int \| None` | `None` | Longest travel time each way, in minutes |
+| `min_layover`, `max_layover` | `int \| None` | `None` | Shortest and longest layover, in minutes; nonstop flights stay in the results |
 | `transport` | `TransportConfig` | `TransportConfig()` | `TransportConfig(timeout=90, retries=2, country=None, currency=None, proxy=None, impersonate=None)` |
 | `max_results` | `int \| None` | `None` | Max trip combinations for beam search (multi-leg only) |
 | `beam_width` | `int \| None` | `None` | Candidate prefixes per stage (multi-leg only) |
@@ -515,7 +534,7 @@ Look up the current bookable fare for a specific flight. Optimized for the "what
 | `return_flight_number` | `str \| None` | `None` | Return flight number for roundtrip |
 | `return_date` | `str \| None` | `None` | Return date for roundtrip |
 | `cabin` | `str` | `"economy"` | Cabin class |
-| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0)` |
+| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0, carry_on_bags=0, checked_bags=0)` |
 | `max_stops` | `int \| None` | `None` | `None`=any, `0`=nonstop, `1`=1 stop, `2`=2 stops |
 | `include_basic_economy` | `bool` | `False` | Include basic economy fares |
 | `transport` | `TransportConfig` | `TransportConfig()` | `TransportConfig(timeout=90, retries=2, country=None, currency=None, proxy=None, impersonate=None)` |
@@ -539,7 +558,7 @@ Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 - **`PriceResult`** — `price: int`, `currency: str | None`, `fare_brand: str | None`, `is_basic_economy: bool`, `is_estimate: bool`, `booking_options: list[BookingOption]`, `itinerary: Itinerary | None`, `resolved_legs: list[ResolvedLeg]`, `rpc_calls: int`
 - **`ResolvedLeg`** — `flight_summary: str`, `origin: str`, `destination: str`, `date: str`, `itinerary: Itinerary | None`, `selection: str`
 - **`SelectedLeg`** — `flight_number: str`, `origin: str`, `destination: str`, `date: str`
-- **`SearchLeg`** — `date: str`, `from_airport: str`, `to_airport: str`, `max_stops: int | None`, `airlines: list[str] | None`
+- **`SearchLeg`** — `date: str`, `from_airport: str`, `to_airport: str`, `max_stops: int | None`, `airlines: list[str] | None`, `max_duration: int | None`, `min_layover: int | None`, `max_layover: int | None`
 - **`SearchResult`** — `results: list[TripOption]`, `price_range: PriceRange | None`, `price_insights: PriceInsights | None`, `is_complete: bool`, `currency: str | None`
 - **`TripOption`** — `selector: str`, `price: int | None`, `currency: str | None`, `legs: list[TripLeg]`
 - **`TripLeg`** — `origin: str`, `destination: str`, `date: str`, `itinerary: Itinerary | None`

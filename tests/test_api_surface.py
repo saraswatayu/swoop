@@ -309,7 +309,9 @@ class TestFrozenDataclassFields:
         assert self._field_names(TripLeg) == expected
 
     def test_passengers_fields(self):
-        expected = {"adults", "children", "infants_in_seat", "infants_on_lap"}
+        expected = {
+            "adults", "children", "infants_in_seat", "infants_on_lap", "carry_on_bags", "checked_bags",
+        }
         assert self._field_names(Passengers) == expected
 
     def test_trip_option_fields(self):
@@ -369,6 +371,7 @@ class TestSearchSignature:
             "earliest_departure", "latest_departure",
             "earliest_arrival", "latest_arrival",
             "return_earliest_departure", "return_latest_departure",
+            "max_duration", "min_layover", "max_layover",
             "transport",
             "max_results", "beam_width", "time_budget",
         ]

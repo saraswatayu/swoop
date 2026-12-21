@@ -236,17 +236,6 @@ def test_search_raw_rate_limit_raises_specific_error(fake_primp):
     assert isinstance(exc_info.value, SwoopHTTPError)  # subclass check
 
 
-def test_passengers_validation():
-    """_PBPassengers should raise ValueError, not AssertionError."""
-    from swoop.builders import _PBPassengers
-
-    with pytest.raises(ValueError, match="Too many passengers"):
-        _PBPassengers(adults=8, children=2)
-
-    with pytest.raises(ValueError, match="infant"):
-        _PBPassengers(adults=1, infants_on_lap=2)
-
-
 def test_exception_hierarchy():
     """All exceptions should inherit from SwoopError."""
     assert issubclass(SwoopHTTPError, swoop.SwoopError)

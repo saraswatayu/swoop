@@ -109,6 +109,24 @@ def validate_time_range(hour: Optional[int], field_name: str, min_val: int, max_
         )
 
 
+def validate_trip_limits(
+    max_duration: Optional[int],
+    min_layover: Optional[int],
+    max_layover: Optional[int],
+) -> None:
+    """Validate the travel-time and layover limits, all in minutes.
+
+    Raises:
+        ValueError: If a limit is not a positive integer, or no layover fits.
+    """
+    limits = {"max_duration": max_duration, "min_layover": min_layover, "max_layover": max_layover}
+    for name, minutes in limits.items():
+        if minutes is not None and (type(minutes) is not int or minutes < 1):
+            raise ValueError(f"{name} must be a positive number of minutes, got {minutes!r}")
+    if min_layover is not None and max_layover is not None and min_layover > max_layover:
+        raise ValueError(f"min_layover ({min_layover}) must not be above max_layover ({max_layover})")
+
+
 def parse_flight_number(value: str) -> Tuple[Optional[str], str]:
     """Parse a flight number string into (carrier, number).
 
@@ -156,6 +174,9 @@ def validate_search_params(
     latest_arrival: Optional[int] = None,
     return_earliest_departure: Optional[int] = None,
     return_latest_departure: Optional[int] = None,
+    max_duration: Optional[int] = None,
+    min_layover: Optional[int] = None,
+    max_layover: Optional[int] = None,
 ) -> None:
     """Validate all search parameters.
 
@@ -178,3 +199,4 @@ def validate_search_params(
     validate_time_range(latest_arrival, "latest_arrival", 1, 24)
     validate_time_range(return_earliest_departure, "return_earliest_departure", 0, 23)
     validate_time_range(return_latest_departure, "return_latest_departure", 1, 24)
+    validate_trip_limits(max_duration, min_layover, max_layover)

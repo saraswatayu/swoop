@@ -53,6 +53,8 @@ def _tfs_from_filters(filters: list[Any]) -> str:
         info.passengers.extend([passenger_type] * count)
     if filters[28]:
         info.exclude_basic_economy = True
+    if filters[10]:
+        info.bags.carry_on, info.bags.checked = filters[10]
 
     for segment in filters[13]:
         leg = info.data.add()
@@ -68,6 +70,10 @@ def _tfs_from_filters(filters: list[Any]) -> str:
         if segment[3]:
             leg.max_stops = segment[3] - 1  # the RPC counts from 1; 0 means any
         leg.airlines.extend(segment[4] or [])
+        for name, path in (("max_duration", [7, 0]), ("min_layover", [11]), ("max_layover", [12])):
+            minutes = _safe_get(segment, path)
+            if minutes is not None:
+                setattr(leg, name, minutes)
         for origin, date, destination, _, airline, number in _safe_get(segment, [8]) or []:
             flight = leg.selected_flights.add()
             flight.from_airport, flight.date, flight.to_airport = origin, date, destination
@@ -82,6 +88,7 @@ def _comparable(filters: Any) -> Any:
         _safe_get(filters, [5]),
         _safe_get(filters, [6]),
         bool(_safe_get(filters, [28])),
+        _safe_get(filters, [10]) or [0, 0],
         [
             [
                 _airports(_safe_get(segment, [0])),
@@ -90,7 +97,10 @@ def _comparable(filters: Any) -> Any:
                 _safe_get(segment, [3]) or 0,
                 sorted(_safe_get(segment, [4]) or []),
                 _safe_get(segment, [6]),
+                _safe_get(segment, [7]) or [],
                 _safe_get(segment, [8]) or [],
+                _safe_get(segment, [11]),
+                _safe_get(segment, [12]),
             ]
             for segment in _safe_get(filters, [13]) or []
         ],

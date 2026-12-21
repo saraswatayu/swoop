@@ -103,10 +103,11 @@ class TestTfsEncoding:
                 "JFK", "LAX", DATE, max_stops=0, airlines=["B6", "AA"],
                 earliest_departure=8, latest_departure=12,
                 earliest_arrival=9, latest_arrival=20, selected_legs=selected,
+                max_duration=600, min_layover=45, max_layover=180,
             ),
             rpc._normalize_rpc_leg("LAX", "JFK", RETURN),
         ]
-        party = Passengers(adults=2, children=1, infants_in_seat=1, infants_on_lap=1)
+        party = Passengers(adults=2, children=1, infants_in_seat=1, infants_on_lap=1, checked_bags=2)
         filters = _filters(legs, cabin="business", passengers=party, exclude_basic_economy=True)
         page = rejected_rpc(_Page(make_page_html(filters, _shopping_data())))
 
@@ -124,6 +125,8 @@ class TestTfsEncoding:
         assert (out.max_stops, list(out.airlines)) == (0, ["AA", "B6"])
         assert (out.earliest_departure, out.latest_departure) == (8, 12)
         assert (out.earliest_arrival, out.latest_arrival) == (9, 20)
+        assert (out.max_duration, out.min_layover, out.max_layover) == (600, 45, 180)
+        assert (info.bags.carry_on, info.bags.checked) == (0, 2)
         flight = out.selected_flights[0]
         assert (flight.from_airport, flight.date, flight.to_airport) == ("JFK", DATE, "LAX")
         assert (flight.airline, flight.flight_number) == ("B6", "623")
@@ -183,8 +186,11 @@ class TestSearchFallback:
         _Page(make_page_html(
             _filters([rpc._normalize_rpc_leg("JFK", "LAX", RETURN)]), _shopping_data())),
         _Page(make_page_html(_filters(_oneway(max_stops=0)), _shopping_data())),
+        _Page(make_page_html(_filters(_oneway(max_duration=600)), _shopping_data())),
+        _Page(make_page_html(_filters(_oneway(max_layover=90)), _shopping_data())),
+        _Page(make_page_html(_filters(_oneway(), passengers=Passengers(checked_bags=1)), _shopping_data())),
     ], ids=["bot-check", "unsupported", "http-503", "error-payload", "null-payload",
-            "blank-request", "other-date", "other-stops"])
+            "blank-request", "other-date", "other-stops", "other-duration", "other-layover", "other-bags"])
     def test_unusable_page_raises_the_original_rejection(self, rejected_rpc, page):
         rejected_rpc(page)
         with pytest.raises(SwoopUpstreamError) as excinfo:

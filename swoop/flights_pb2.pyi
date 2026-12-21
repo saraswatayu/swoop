@@ -2,12 +2,12 @@
 
 The generated ``flights_pb2.py`` is excluded from pyright analysis
 (see ``[tool.pyright].exclude`` in ``pyproject.toml``), but excluding
-it also means call sites like ``swoop/builders.py`` had no type info
+it also means call sites like ``swoop/_page.py`` had no type info
 for ``PB.Passenger.ADULT``, ``PB.Info()`` etc. — a typo only surfaced
 at runtime as ``AttributeError``.
 
-Cover what ``swoop/builders.py`` actually touches. The stubs reflect
-``swoop/flights.proto`` (6 messages, 3 enums); regenerating
+Cover what ``swoop/_page.py`` and ``swoop/builders.py`` touch. The stubs reflect
+``swoop/flights.proto`` (7 messages, 3 enums); regenerating
 ``flights_pb2.py`` does not require touching this file unless the
 schema changes.
 """
@@ -57,12 +57,21 @@ class FlightData:
     latest_departure: int
     earliest_arrival: int
     latest_arrival: int
+    max_duration: int
+    min_layover: int
+    max_layover: int
+    def __init__(self) -> None: ...
+
+class Bags:
+    carry_on: int
+    checked: int
     def __init__(self) -> None: ...
 
 class Info:
     data: Any  # repeated FlightData; needs .add()
     seat: int
     passengers: List[int]
+    bags: Bags
     trip: int
     exclude_basic_economy: bool
     def __init__(self) -> None: ...

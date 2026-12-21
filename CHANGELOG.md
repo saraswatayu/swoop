@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
 ### Added
 
 - **`TransportConfig.currency`** and `--currency` choose the display currency without changing the country of sale. Selectors remember the country and currency they were found with.

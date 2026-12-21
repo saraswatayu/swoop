@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known limits
 
 - Bookable prices (`check_price`, `price_selector`, `price_legs`, `get_booking_results`), `explore()` and searches with 3 or more legs have no page source. They raise `SwoopUpstreamError` while Google rejects the RPC.
+- From cloud servers such as GitHub Actions, Google sometimes serves a page with the airports blanked out. swoop refuses that page and raises `SwoopUpstreamError`, so expect more failures there than from a home connection.
 
 ## [0.7.0] - 2026-06-23
 

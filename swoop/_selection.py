@@ -10,7 +10,14 @@ from dataclasses import replace
 from typing import Any, Optional
 
 from .builders import CabinClass
-from ._validate import parse_flight_number, validate_cabin, validate_date, validate_iata_code, validate_adults, validate_time_range
+from ._validate import (
+    parse_flight_number,
+    validate_adults,
+    validate_cabin,
+    validate_date,
+    validate_iata_code,
+    validate_time_range,
+)
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
 from .exceptions import SwoopError, SwoopUpstreamError
 from .models import Passengers, PriceResult, ResolvedLeg, SearchResult, TransportConfig, TripLeg, TripOption
@@ -411,7 +418,7 @@ def search_trip_options(
         # Every beam branch was rejected upstream — this is an outage, not an
         # empty itinerary set. Surface it instead of an empty SearchResult.
         raise upstream_error
-    result = SearchResult(results=options, price_range=None, price_insights=None, is_complete=is_complete)
+    result = SearchResult(results=options, price_range=None, is_complete=is_complete)
 
     return result
 
@@ -427,16 +434,54 @@ def _match_itinerary_by_selected_segments(
 
 
 def _selector_transport(payload: dict[str, Any], transport: TransportConfig) -> TransportConfig:
-    """Restore selector pricing context; explicit transport values override it."""
-    try:
-        saved = TransportConfig(country=payload.get("country"), currency=payload.get("currency"))
-        return replace(
-            transport,
-            country=transport.country if transport.country is not None else saved.country,
-            currency=transport.currency if transport.currency is not None else saved.currency,
-        )
-    except (TypeError, AttributeError, KeyError) as exc:
-        raise ValueError("invalid selector transport") from exc
+    """Restore the selector's country and currency; explicit values win."""
+    saved = TransportConfig(country=payload.get("country"), currency=payload.get("currency"))
+    return replace(
+        transport,
+        country=transport.country if transport.country is not None else saved.country,
+        currency=transport.currency or saved.currency,
+    )
+
+
+def _require(condition: bool, what: str) -> None:
+    if not condition:
+        raise ValueError(f"invalid selector {what}")
+
+
+def _validate_selector(payload: dict[str, Any]) -> None:
+    """Reject a damaged selector before it costs a request.
+
+    Selected flights came from Google, so only their shape is checked: an
+    airport or carrier missing from our tables does not make them invalid.
+    """
+    party = payload["passengers"]
+    validate_cabin(payload["cabin"])
+    validate_adults(party.adults)
+    extras = (party.children, party.infants_in_seat, party.infants_on_lap)
+    _require(all(type(count) is int and count >= 0 for count in extras), "passengers")
+    _require(type(payload.get("sort", SORT_DEPARTURE_TIME)) is int, "sort")
+    _require(type(payload["include_basic_economy"]) is bool, "fare filter")
+
+    query_legs, selected_legs = payload["query_legs"], payload["selected_legs"]
+    _require(isinstance(query_legs, list) and bool(query_legs), "query legs")
+    for leg in query_legs:
+        validate_iata_code(leg["origin"], "origin")
+        validate_iata_code(leg["destination"], "destination")
+        validate_date(leg["date"], "date")
+        validate_time_range(leg.get("earliest_departure"), "earliest_departure", 0, 23)
+        validate_time_range(leg.get("latest_departure"), "latest_departure", 1, 24)
+        validate_time_range(leg.get("earliest_arrival"), "earliest_arrival", 0, 23)
+        validate_time_range(leg.get("latest_arrival"), "latest_arrival", 1, 24)
+        stops, airlines = leg.get("max_stops"), leg.get("airlines") or []
+        _require(stops is None or (type(stops) is int and stops >= 0), "stop filter")
+        _require(isinstance(airlines, list) and all(isinstance(a, str) for a in airlines), "airline filter")
+
+    _require(isinstance(selected_legs, list) and len(selected_legs) <= len(query_legs), "selected legs")
+    for flights in selected_legs:
+        _require(isinstance(flights, list) and bool(flights), "selected legs")
+        for origin, date, destination, _, airline, number in flights:
+            identity = (origin, date, destination, airline, number)
+            _require(all(isinstance(part, str) for part in identity), "selected flight")
 
 
 def resolve_trip_selector(
@@ -446,52 +491,12 @@ def resolve_trip_selector(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[Itinerary], int]:
     try:
         payload = decode_trip_selector(selector)
-        transport = _selector_transport(payload, transport)
-        query_legs = payload["query_legs"]
-        selected_legs = payload["selected_legs"]
-        if (not isinstance(query_legs, list) or not 1 <= len(query_legs) <= 6
-                or not all(isinstance(leg, dict) for leg in query_legs)):
-            raise ValueError("invalid selector query legs")
-        if (not isinstance(selected_legs, list) or len(selected_legs) > len(query_legs)
-                or not all(isinstance(leg, list) and leg and all(
-                    isinstance(flight, list) and len(flight) == 6 for flight in leg)
-                    for leg in selected_legs)):
-            raise ValueError("invalid selector selected legs")
-        validate_cabin(payload["cabin"])
-        validate_adults(payload["passengers"].adults)
-        party = payload["passengers"]
-        if any(type(count) is not int or count < 0 for count in (
-                party.adults, party.children, party.infants_in_seat, party.infants_on_lap)):
-            raise ValueError("invalid selector passenger counts")
-        if type(payload.get("sort", SORT_DEPARTURE_TIME)) is not int:
-            raise ValueError("invalid selector sort")
-        if not isinstance(payload["include_basic_economy"], bool):
-            raise ValueError("invalid selector fare filter")
-        for leg in query_legs:
-            validate_iata_code(leg["origin"], "origin")
-            validate_iata_code(leg["destination"], "destination")
-            validate_date(leg["date"], "date")
-            stops = leg.get("max_stops")
-            if stops is not None and (type(stops) is not int or stops < 0):
-                raise ValueError("invalid selector stop filter")
-            airlines = leg.get("airlines")
-            if airlines is not None and (not isinstance(airlines, list)
-                    or not all(isinstance(code, str) for code in airlines)):
-                raise ValueError("invalid selector airline filter")
-            for field, minimum, maximum in (("earliest_departure", 0, 23), ("latest_departure", 1, 24),
-                    ("earliest_arrival", 0, 23), ("latest_arrival", 1, 24)):
-                validate_time_range(leg.get(field), field, minimum, maximum)
-        for flights in selected_legs:
-            for flight in flights:
-                validate_iata_code(flight[0], "selected origin")
-                validate_iata_code(flight[2], "selected destination")
-                validate_date(flight[1], "selected date")
-                if not isinstance(flight[4], str) or not isinstance(flight[5], str):
-                    raise ValueError("invalid selected flight identity")
-                parse_flight_number(f"{flight[4]}{flight[5]}")
-        request_legs = [_copy_request_leg(leg) for leg in query_legs]
+        _validate_selector(payload)
     except (TypeError, AttributeError, KeyError) as exc:
         raise ValueError("invalid selector context") from exc
+    transport = _selector_transport(payload, transport)
+    request_legs = [_copy_request_leg(leg) for leg in payload["query_legs"]]
+    selected_legs = payload["selected_legs"]
     resolved: list[Itinerary] = []
     rpc_calls = 0
 

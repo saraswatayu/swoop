@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-21
+
+### Fixed
+
+- **Rejected requests now raise `SwoopUpstreamError` again.** Google now also rejects RPCs with a bare status (`[9]` or `[13]`) that 0.7.0 did not recognize, so `search()` and `deals()` returned empty results and `explore()` raised a parse error. swoop now recognizes that form on every endpoint.
+- **`search()` and `deals()` work again while Google rejects the RPC.** They load the matching public Google Flights page once and read the same data from it. swoop accepts the page only if it ran the requested search. A bot check, an empty page, or a search a page URL cannot express (several airports for one endpoint) raises `SwoopUpstreamError`.
+
+### Known limits
+
+- Bookable prices (`check_price`, `price_selector`, `price_legs`, `get_booking_results`), `explore()` and searches with 3 or more legs have no page source. They raise `SwoopUpstreamError` while Google rejects the RPC.
+- From cloud servers such as GitHub Actions, Google sometimes serves a page with the airports blanked out. swoop refuses that page and raises `SwoopUpstreamError`, so expect more failures there than from a home connection.
+
 ## [0.7.0] - 2026-06-23
 
 ### Added

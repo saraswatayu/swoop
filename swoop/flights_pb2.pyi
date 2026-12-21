@@ -7,12 +7,12 @@ for ``PB.Passenger.ADULT``, ``PB.Info()`` etc. — a typo only surfaced
 at runtime as ``AttributeError``.
 
 Cover what ``swoop/builders.py`` actually touches. The stubs reflect
-``swoop/flights.proto`` (5 messages, 3 enums); regenerating
+``swoop/flights.proto`` (6 messages, 3 enums); regenerating
 ``flights_pb2.py`` does not require touching this file unless the
 schema changes.
 """
 
-from typing import List
+from typing import Any, List
 
 class Passenger:
     UNKNOWN_PASSENGER: int
@@ -38,16 +38,29 @@ class Airport:
     airport: str
     def __init__(self) -> None: ...
 
+class SelectedFlight:
+    from_airport: str
+    date: str
+    to_airport: str
+    airline: str
+    flight_number: str
+    def __init__(self) -> None: ...
+
 class FlightData:
     date: str
+    selected_flights: Any  # repeated SelectedFlight; needs .add()
     from_flight: Airport
     to_flight: Airport
     max_stops: int
     airlines: List[str]
+    earliest_departure: int
+    latest_departure: int
+    earliest_arrival: int
+    latest_arrival: int
     def __init__(self) -> None: ...
 
 class Info:
-    data: List[FlightData]
+    data: Any  # repeated FlightData; needs .add()
     seat: int
     passengers: List[int]
     trip: int

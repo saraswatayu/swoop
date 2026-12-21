@@ -4,12 +4,26 @@ message Airport {
   string airport = 2;
 }
 
+// One flight the user already picked; lets a page URL ask for the next leg.
+message SelectedFlight {
+  string from_airport = 1;
+  string date = 2;
+  string to_airport = 3;
+  string airline = 5;
+  string flight_number = 6;
+}
+
 message FlightData {
   string date = 2;
+  repeated SelectedFlight selected_flights = 4;
   Airport from_flight = 13;
   Airport to_flight = 14;
   optional int32 max_stops = 5;
   repeated string airlines = 6;
+  optional int32 earliest_departure = 8;
+  optional int32 latest_departure = 9;
+  optional int32 earliest_arrival = 10;
+  optional int32 latest_arrival = 11;
 }
 
 enum Seat {

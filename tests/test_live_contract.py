@@ -17,13 +17,16 @@ from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
-from typing import Any
+import time
+from typing import Any, Callable, TypeVar
 
 import pytest
 
 import swoop
 import swoop.rpc as rpc
-from swoop.decoder import Itinerary
+from swoop import _deals, _explore
+from swoop.decoder import Itinerary, detect_error_envelope
+from swoop.exceptions import SwoopUpstreamError
 from swoop.models import TransportConfig
 
 
@@ -32,6 +35,24 @@ pytestmark = pytest.mark.live
 LIVE_FIXTURES = Path(__file__).parent / "fixtures" / "live_corpus"
 ALLOWED_CABIN_BUCKETS = {"economy", "premium-economy", "business", "first", "unknown"}
 ALLOWED_FARE_FAMILIES = {"basic", "standard", "enhanced", "premium", "unknown"}
+
+
+T = TypeVar("T")
+UPSTREAM_ATTEMPTS = 4
+
+
+def _riding_out_blips(call: Callable[[], T]) -> T:
+    """Retry an upstream rejection with backoff; a sustained one still fails.
+
+    Google rejects single requests at random, which is noise. Rejecting every
+    attempt is an outage, and the canary must go red for it.
+    """
+    for attempt in range(1, UPSTREAM_ATTEMPTS):
+        try:
+            return call()
+        except SwoopUpstreamError:
+            time.sleep(2 * attempt)
+    return call()
 
 
 def _future_date(days: int) -> str:
@@ -73,10 +94,31 @@ def _record_json_artifact(name: str, payload: Any) -> None:
         _write_json(root / f"{name}.json", payload)
 
 
+def _is_rejection(text: str) -> bool:
+    return any(detect_error_envelope(frame) for frame in json.loads(text.lstrip(")]}'")))
+
+
 def _extract_inner_json(text: str) -> Any:
     stripped = text.lstrip(")]}'")
     outer = json.loads(stripped)
     return json.loads(outer[0][2])
+
+
+@pytest.fixture(autouse=True)
+def _record_every_rpc(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Save each raw RPC body on arrival, so a failing run is diagnosable."""
+    original = rpc._post_with_retry
+    count = 0
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        nonlocal count
+        response = original(*args, **kwargs)
+        count += 1
+        _record_text_artifact(f"all.{request.node.name}.{count}", response.text)
+        return response
+
+    for module in (rpc, _deals, _explore):
+        monkeypatch.setattr(module, "_post_with_retry", wrapped)
 
 
 def _capture_rpc_texts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
@@ -198,7 +240,7 @@ def _record_shopping_artifacts(case_id: str, rpc_captures: list[dict[str, str]],
                 "response_bytes": len(capture["text"]),
             },
         )
-        if capture["url"] == rpc.SHOPPING_RPC_URL:
+        if capture["url"] == rpc.SHOPPING_RPC_URL and not _is_rejection(capture["text"]):
             _record_json_artifact(f"{prefix}.decoded", _extract_inner_json(capture["text"]))
 
 
@@ -215,7 +257,7 @@ def _record_booking_artifacts(case_id: str, rpc_captures: list[dict[str, str]], 
                 "response_bytes": len(capture["text"]),
             },
         )
-        if capture["url"] == rpc.BOOKING_RPC_URL:
+        if capture["url"] == rpc.BOOKING_RPC_URL and not _is_rejection(capture["text"]):
             options = rpc._parse_booking_rpc_response(
                 capture["text"],
                 registry_version=date.today().isoformat(),
@@ -256,13 +298,13 @@ class TestShoppingContract:
         ]
         rpc_captures = _capture_rpc_texts(monkeypatch)
 
-        result = swoop.search(
+        result = _riding_out_blips(lambda: swoop.search(
             "JFK",
             "LAX",
             query_legs[0]["date"],
             max_stops=0,
             transport=TransportConfig(timeout=30, retries=1),
-        )
+        ))
 
         assert result.results, "Expected at least one live one-way result"
         assert rpc_captures, "Expected at least one live RPC capture"
@@ -280,14 +322,14 @@ class TestShoppingContract:
         ]
         rpc_captures = _capture_rpc_texts(monkeypatch)
 
-        result = swoop.search(
+        result = _riding_out_blips(lambda: swoop.search(
             "JFK",
             "LAX",
             outbound,
             return_date=inbound,
             max_stops=0,
             transport=TransportConfig(timeout=30, retries=1),
-        )
+        ))
 
         assert result.results, "Expected at least one live roundtrip result"
         assert rpc_captures, "Expected at least one live RPC capture"
@@ -311,13 +353,13 @@ class TestShoppingContract:
 class TestBookingContract:
     def test_booking_results_parseable_and_artifacted(self, monkeypatch: pytest.MonkeyPatch):
         query_date = _future_date(50)
-        search_result = swoop.search(
+        search_result = _riding_out_blips(lambda: swoop.search(
             "JFK",
             "LAX",
             query_date,
             max_stops=0,
             transport=TransportConfig(timeout=30, retries=1),
-        )
+        ))
         assert search_result.results, "Expected at least one itinerary before live booking lookup"
 
         candidates = _bookable_candidates(search_result)
@@ -327,11 +369,11 @@ class TestBookingContract:
         options: list[Any] = []
         itinerary: Itinerary | None = None
         for candidate in candidates:
-            options = rpc.get_booking_results(
+            options = _riding_out_blips(lambda: rpc.get_booking_results(
                 candidate,
                 registry_version=date.today().isoformat(),
                 transport=TransportConfig(timeout=30, retries=1),
-            )
+            ))
             if options:
                 itinerary = candidate
                 break
@@ -352,6 +394,18 @@ class TestBookingContract:
         _record_booking_artifacts("booking_jfk_lax", rpc_captures, report)
 
 
+class TestDealsContract:
+    def test_deals_returns_priced_deals_for_the_requested_origin(self):
+        result = _riding_out_blips(
+            lambda: swoop.deals("JFK", transport=TransportConfig(timeout=30, retries=1))
+        )
+
+        assert result.deals, "Expected at least one live deal"
+        assert all(deal.origin == "JFK" for deal in result.deals)
+        assert all(deal.price > 0 and deal.destination for deal in result.deals)
+        assert all(deal.departure_date and deal.return_date for deal in result.deals)
+
+
 class TestExploreContract:
     """Canary for the GetExploreDestinations RPC (destination discovery).
 
@@ -362,7 +416,9 @@ class TestExploreContract:
     """
 
     def test_roundtrip_explore_returns_destinations(self):
-        result = swoop.explore("JFK", transport=TransportConfig(timeout=30, retries=1))
+        result = _riding_out_blips(
+            lambda: swoop.explore("JFK", transport=TransportConfig(timeout=30, retries=1))
+        )
 
         assert result.origin == "JFK"
         assert len(result.destinations) >= 1, "Expected at least one live explore destination"
@@ -372,7 +428,9 @@ class TestExploreContract:
         assert d.origin == "JFK"
 
     def test_oneway_explore_has_no_return_dates(self):
-        result = swoop.explore("JFK", one_way=True, transport=TransportConfig(timeout=30, retries=1))
+        result = _riding_out_blips(
+            lambda: swoop.explore("JFK", one_way=True, transport=TransportConfig(timeout=30, retries=1))
+        )
 
         assert len(result.destinations) >= 1, "Expected at least one live one-way destination"
         assert all(d.return_date is None for d in result.destinations), (

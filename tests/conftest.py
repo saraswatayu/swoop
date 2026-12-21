@@ -68,3 +68,16 @@ def _isolate_explore_session_cache():
     yield
     _explore._browser_params_cache.clear()
     _explore._browser_params_key_locks.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_page_requests_offline(request, monkeypatch):
+    """Keep offline tests offline: a rejected RPC now falls back to a page GET."""
+    if request.node.get_closest_marker("live"):
+        return
+
+    class _Offline:
+        def get(self, *_a, **_kw):
+            raise RuntimeError("offline test tried to load a Google Flights page")
+
+    monkeypatch.setattr("swoop._page._get_client", lambda *_a, **_kw: _Offline())

@@ -13,7 +13,7 @@ from typing import Any, Optional
 from ._regions import region_for_iata
 from .builders import CABIN_CLASS_MAP, CabinClass
 from .decoder import _safe_get, raise_if_error_envelope
-from .exceptions import SwoopParseError
+from .exceptions import SwoopParseError, SwoopUpstreamError
 from .models import Deal, DealsResult, Passengers, TransportConfig
 from .rpc import _apply_country, _encode_f_req_payload, _get_client, _post_with_retry
 
@@ -50,7 +50,7 @@ def _establish_session(
 # Payload
 # ---------------------------------------------------------------------------
 
-def _build_deals_payload(
+def _build_deals_request(
     origin: str | list[str],
     *,
     cabin: CabinClass = "economy",
@@ -58,8 +58,8 @@ def _build_deals_payload(
     airlines: Optional[list[str]] = None,
     passengers: Passengers = Passengers(),
     include_basic_economy: bool = False,
-) -> str:
-    """Build and encode the deals request payload.
+) -> list[Any]:
+    """Build the deals request payload.
 
     Slot indexing on the inner array mirrors swoop.rpc._build_request — keep
     the two structures aligned so behavior parity is easy to maintain.
@@ -109,7 +109,7 @@ def _build_deals_payload(
         date_ret,
     ]
 
-    payload = [
+    return [
         [],
         [
             None, None,                              # [0], [1]
@@ -132,7 +132,6 @@ def _build_deals_payload(
         "",    # query (empty = no AI search)
         "c1",  # session token
     ]
-    return _encode_f_req_payload(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -389,13 +388,13 @@ def fetch_deals(
     _establish_session(client, transport=transport)
 
     # Step 2: Build and send request
-    encoded_payload = _build_deals_payload(
+    request = _build_deals_request(
         origin, cabin=cabin, max_stops=max_stops, airlines=airlines,
         passengers=passengers,
         include_basic_economy=include_basic_economy,
     )
     url = _apply_country(DEALS_RPC_URL, transport.country)
-    body = f"f.req={encoded_payload}".encode()
+    body = f"f.req={_encode_f_req_payload(request)}".encode()
 
     headers = {
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -416,7 +415,17 @@ def fetch_deals(
     origin_label = origin if isinstance(origin, str) else ",".join(origin)
 
     # Step 3: Parse streaming response
-    raw_deals = _parse_streaming_response(res.text)
+    try:
+        raw_deals = _parse_streaming_response(res.text)
+    except SwoopUpstreamError as rejection:
+        from ._page import load_after_rejection
+
+        data = load_after_rejection(
+            DEALS_PAGE_URL, request[1], rejection=rejection, transport=transport, client=client
+        )
+        raw_deals = _safe_get(data, [3, 9])
+        if not raw_deals:
+            raise  # an empty page is not evidence of zero deals
     if not raw_deals:
         logger.debug("No deals found in response")
         return DealsResult(deals=[], origin=origin_label)

@@ -40,7 +40,7 @@ class TestFrozenExports:
     EXPECTED_ALL = {
         # Functions
         "search",
-        "search_legs",
+        "search_legs", "search_next_leg",
         "check_price",
         "price_selector",
         "price_legs",
@@ -93,7 +93,7 @@ class TestFrozenExports:
         "SwoopHTTPError",
         "SwoopParseError",
         "SwoopRateLimitError",
-        "SwoopUpstreamError",
+        "SwoopTransportError", "SwoopUpstreamError",
         # Constants
         "SORT_TOP",
         "SORT_CHEAPEST",
@@ -204,6 +204,7 @@ class TestFrozenDataclassFields:
             "departure_time", "arrival_time",
             "travel_time", "seat_pitch_short", "legroom", "co2_grams",
             "overnight", "has_premium_ife", "amenities", "seat_type",
+            "cabin_class",
         }
         assert self._field_names(Segment) == expected
 
@@ -229,7 +230,7 @@ class TestFrozenDataclassFields:
         assert sr_with.currency == "USD"
 
     def test_raw_search_result_fields(self):
-        expected = {"_raw", "best", "other", "price_range", "price_insights"}
+        expected = {"_raw", "_rejection", "best", "other", "price_range", "price_insights"}
         assert self._field_names(RawSearchResult) == expected
 
     def test_booking_option_fields(self):

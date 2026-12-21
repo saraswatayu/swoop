@@ -31,6 +31,7 @@ Per flight segment:
   [13]         -> seat type (1=avg, 2=below-avg, 3=above-avg, 4+=business)
   [14]         -> seat pitch
   [15]         -> codeshares list
+  [16]         -> cabin of this flight (1=economy .. 4=first)
   [17]         -> aircraft type
   [19]         -> overnight flag
   [20], [21]   -> departure date, arrival date (year, month, day)
@@ -51,7 +52,7 @@ from datetime import datetime, timedelta
 from typing import Any, List, Optional, Tuple
 
 from ._formatting import fmt_clock, fmt_duration
-from .builders import ItinerarySummary
+from .builders import CABIN_CLASS_NAMES, CabinClass, ItinerarySummary
 from .exceptions import SwoopUpstreamError
 
 logger = logging.getLogger(__name__)
@@ -242,6 +243,7 @@ class Segment:
     has_premium_ife: bool = False  # segment[9]: premium IFE system
     amenities: Optional[AmenityFlags] = None  # segment[12]: cabin-class amenities
     seat_type: Optional[int] = None  # segment[13]: 1=avg, 2=below-avg, 3=above-avg, 4+=business
+    cabin_class: Optional[CabinClass] = None  # segment[16]: can be lower than the cabin you searched
 
     def __repr__(self) -> str:
         parts = []
@@ -382,6 +384,8 @@ class RawSearchResult:
     other: List[Itinerary] = field(default_factory=list)
     price_range: Optional[PriceRange] = None  # Price range from response
     price_insights: Optional[PriceInsights] = None  # Only on results read from the public page
+    # Why this came from the public page, which carries only Google's short list.
+    _rejection: Optional[SwoopUpstreamError] = None
 
     def __repr__(self) -> str:
         return f"RawSearchResult(best={len(self.best)}, other={len(self.other)})"
@@ -526,6 +530,7 @@ def _decode_segment(el: list) -> Optional[Segment]:
             has_premium_ife=has_premium_ife,
             amenities=amenities,
             seat_type=seat_type,
+            cabin_class=CABIN_CLASS_NAMES.get(_safe_int(_safe_get(el, [16]), 0)),
         )
     except Exception as e:
         logger.warning("Failed to decode segment: %s", e)

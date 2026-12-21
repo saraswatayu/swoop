@@ -290,7 +290,10 @@ def format_search_table(
             console.print(f" [dim]{shown} of {total} results shown[/dim]")
 
     if not result.is_complete:
-        console.print(" [dim]Results truncated. Use --max-results or --time-budget to expand (multi-city only).[/dim]")
+        if len(all_options[0].legs) > 2:
+            console.print(" [dim]Results truncated. Use --max-results or --time-budget to expand.[/dim]")
+        else:
+            console.print(" [dim]Google sent only its short list. Some flights may be missing.[/dim]")
 
     _render_search_price_hint(console, price_commands)
     console.print()
@@ -312,6 +315,7 @@ def _itin_to_dict(itin, currency: Optional[str] = None) -> dict:
             "departure_date": _format_date_tuple(f.departure_date),
             "arrival_date": _format_date_tuple(f.arrival_date),
             "duration_minutes": f.travel_time,
+            "cabin_class": f.cabin_class,
             "legroom": f.legroom or None,
             "co2_grams": f.co2_grams,
         }

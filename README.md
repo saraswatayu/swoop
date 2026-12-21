@@ -60,6 +60,10 @@ swoop price JFK LAX --depart 2027-06-15 DL2300
 # Show copy/paste price commands for displayed rows
 swoop search JFK LAX 2027-06-15 --show-price-commands
 
+# Choose a return flight: list the returns for one outbound
+SELECTOR=$(swoop search JFK LAX 2027-06-15 -r 2027-06-22 -o json -q | jq -r '.results[0].selector')
+swoop next "$SELECTOR"
+
 # Script-stable pricing via selector
 SELECTOR=$(swoop search JFK LAX 2027-06-15 -o json -q | jq -r '.results[0].selector')
 swoop price --selector "$SELECTOR"
@@ -152,6 +156,8 @@ for option in results.results[:3]:
 print(results.is_complete)
 ```
 
+A one-way or round-trip search returns every flight Google lists. When Google rejects the request, swoop reads the public page instead, which has a short list with the same prices; `is_complete` is then `False`.
+
 `search()` and `search_legs()` return shopping totals. Use `check_price()`, `price_legs()`, or `price_selector()` when you need the bookable fare for one chosen itinerary.
 
 Each price-check call costs ~2 RPCs (one search, one booking lookup) — including one-way trips, so `PriceResult.booking_options` is populated and `booking_url` is available. For high-volume scoring of many fares, expect rate-limit pressure to scale accordingly; increase `retries` or pace your calls.
@@ -219,10 +225,21 @@ result = price_legs([
 ### Roundtrip Search
 
 ```python
-results = search("SFO", "JFK", "2027-06-15", return_date="2027-06-22")
-for option in results.results:
-    print(option.price)  # roundtrip total
+from swoop import price_selector, search, search_next_leg
+
+outbound = search("SFO", "JFK", "2027-06-15", return_date="2027-06-22")
+for option in outbound.results:
+    print(option.price)  # roundtrip total with the cheapest return
+
+# Choose an outbound flight, then see every return for it.
+returns = search_next_leg(outbound.results[0].selector)
+for option in returns.results:
+    print(option.price, option.legs[1].itinerary)
+
+price = price_selector(returns.results[0].selector)
 ```
+
+`price_selector()` on an outbound result prices the cheapest return.
 
 ### Cabin Class and Filters
 
@@ -463,11 +480,15 @@ Search Google Flights and return a `SearchResult`.
 | `beam_width` | `int \| None` | `None` | Candidate prefixes per stage (multi-leg only) |
 | `time_budget` | `int \| None` | `None` | Seconds before beam search stops exploring (multi-leg only) |
 
-Returns `SearchResult`. Empty results mean no matches were found. Prices in search results are shopping totals.
+Returns `SearchResult`. Empty results mean no matches were found; with `flight_number` and `is_complete=False`, the flight may still be on sale. Prices in search results are shopping totals.
 
 ### `search_legs(legs, **kwargs)`
 
 Search one or more explicit legs and return a trip-level `SearchResult`. This is the public multi-city entrypoint.
+
+### `search_next_leg(selector, *, transport=TransportConfig())`
+
+List every flight you can take after the ones in a selector, such as the returns for a chosen outbound flight. Returns a `SearchResult`; each price is the trip total. The result is empty if the chosen flight is no longer listed. Raises `ValueError` if the selector already names every flight.
 
 ### `price_legs(legs, **kwargs)`
 
@@ -475,7 +496,7 @@ Price one or more explicit legs and return `PriceResult | None`.
 
 ### `price_selector(selector, **kwargs)`
 
-Price a selected trip row by opaque selector and return `PriceResult | None`.
+Price a selected trip row by opaque selector and return `PriceResult | None`. If the selector leaves a flight open, the cheapest one is priced and its `ResolvedLeg.selection` is `"auto"`.
 
 ### `search_raw(origin, destination, date, **kwargs)`
 
@@ -525,7 +546,7 @@ Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 - **`RawSearchResult`** — low-level `best: list[Itinerary]`, `other: list[Itinerary]`, `price_range: PriceRange | None`, `price_insights: PriceInsights | None`
 - **`PriceInsights`** — `price_level: int | None`, `current_price`, `typical_price`, `typical_low`, `typical_high`, `destination_city: str | None`, `history: list[PriceInsightPoint]`
 - **`Itinerary`** — Full itinerary with `price`, `flights`, `layovers`, `travel_time`, `booking_token`, `carbon_emissions`
-- **`Segment`** — Segment details: `airline`, `flight_number`, `aircraft`, `legroom`, `co2_grams`, `amenities`
+- **`Segment`** — Segment details: `airline`, `flight_number`, `aircraft`, `legroom`, `co2_grams`, `amenities`, `cabin_class` (can be lower than the cabin you searched)
 - **`Layover`** — Stop info: `minutes`, airports, `is_overnight`
 - **`CarbonEmissions`** — `this_flight_grams`, `typical_for_route_grams`, `difference_percent`
 
@@ -541,7 +562,7 @@ Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 
 ### Error Handling
 
-All exceptions inherit from `SwoopError`. Catch `SwoopRateLimitError` for HTTP 429, `SwoopHTTPError` for other HTTP failures, `SwoopParseError` for response decoding issues, and `SwoopUpstreamError` for a structured upstream rejection (Google answers HTTP 200 with a gRPC `ErrorResponse` envelope) — distinct from a genuinely empty result, which returns empty rather than raising. When Google rejects a `search()` or `deals()` call, swoop first tries the public Google Flights page, which carries the same data; bookable prices, `explore()` and searches with 3 or more legs have no such page and raise. On a priced result, `PriceResult.is_estimate` is `True` when the price is a search-derived shopping estimate rather than a confirmed bookable fare.
+All exceptions inherit from `SwoopError`. Catch `SwoopTransportError` when no response arrives (timeout, DNS, dropped connection), `SwoopRateLimitError` for HTTP 429, `SwoopHTTPError` for other HTTP failures, `SwoopParseError` for response decoding issues, and `SwoopUpstreamError` for a structured upstream rejection (Google answers HTTP 200 with a gRPC `ErrorResponse` envelope) — distinct from a genuinely empty result, which returns empty rather than raising. When Google rejects a `search()` or `deals()` call, swoop first tries the public Google Flights page, which carries the same data (a shorter list for `search()`); bookable prices, `explore()` and searches with 3 or more legs have no such page and raise. On a priced result, `PriceResult.is_estimate` is `True` when the price is a search-derived shopping estimate rather than a confirmed bookable fare.
 
 </details>
 

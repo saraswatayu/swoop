@@ -317,7 +317,7 @@ Each segment in `flightData[2]` is a **33-element array**:
 | **[13]** | int | **Seat type indicator** — 1 = standard economy, 2 = basic/budget economy, 3 = extra legroom/premium economy class | No |
 | **[14]** | string | **Seat pitch** (short format) | **Yes** |
 | **[15]** | Array/null | **Codeshare flights** — list of `[airline_code, flight_num, null, airline_name]` | **Yes** |
-| **[16]** | int | **Flag** — always 1 | No |
+| **[16]** | int | **Cabin of this flight** — 1 = economy, 2 = premium economy, 3 = business, 4 = first. A business search can include a flight sold in economy | **Yes** |
 | **[17]** | string | **Aircraft type** | **Yes** |
 | **[18]** | Array/null | **Aircraft configuration flag** — `[true]` or `[null, true]` on some aircraft, null on others. Not consistently correlated with aircraft type or age | No |
 | **[19]** | bool | **Overnight flag** — `false` = same day, `true` = crosses midnight | **Yes** |

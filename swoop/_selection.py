@@ -18,7 +18,7 @@ from ._validate import (
     validate_time_range,
 )
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
-from .exceptions import SwoopError, SwoopUpstreamError
+from .exceptions import SwoopError, SwoopTransportError, SwoopUpstreamError
 from .models import Passengers, PriceResult, ResolvedLeg, SearchResult, TransportConfig, TripLeg, TripOption
 from .rpc import (
     SORT_DEPARTURE_TIME,
@@ -301,8 +301,12 @@ def search_trip_options(
     time_budget = time_budget if time_budget is not None else TIME_BUDGET_SECONDS
 
     exclude_basic = cabin == "economy" and not include_basic_economy
+    # The beam follows only the first few flights of each leg, so give it the
+    # short list, which Google has already ranked.
+    every_flight = len(request_legs) <= 2
     first_pass = _search_from_legs(
         request_legs,
+        every_flight=every_flight,
         cabin=cabin,
         passengers=passengers,
         sort=sort,
@@ -334,17 +338,17 @@ def search_trip_options(
             ],
             price_range=first_pass.price_range,
             price_insights=first_pass.price_insights,
-            is_complete=True,
+            is_complete=first_pass._rejection is None,
         )
 
     started_at = time.monotonic()
     is_complete = len(first_candidates) <= beam_width
     prefixes = [[itinerary] for itinerary in first_candidates[:beam_width]]
-    # Remember the last staged upstream rejection. A single bad branch degrades
+    # Remember the last branch that failed. A single bad branch degrades
     # gracefully (below), but if the beam collapses to zero results entirely it
     # was an outage, not "no such trip" — surface it rather than returning an
     # empty SearchResult the CLI would render as "No flights found".
-    upstream_error: Optional[SwoopUpstreamError] = None
+    branch_error: Optional[SwoopError] = None
 
     for _ in range(1, len(request_legs)):
         next_prefixes: list[list[Itinerary]] = []
@@ -365,6 +369,7 @@ def search_trip_options(
             try:
                 stage_result = _search_from_legs(
                     staged_legs,
+                    every_flight=every_flight,
                     cabin=cabin,
                     passengers=passengers,
                     sort=sort,
@@ -372,14 +377,11 @@ def search_trip_options(
                     exclude_basic_economy=exclude_basic,
                     retain_raw=False,
                 )
-            except SwoopUpstreamError as exc:
-                # A transient upstream rejection on one beam branch must not
-                # sink the whole multi-city search. Before SwoopUpstreamError
-                # existed this path returned None and was absorbed here as an
-                # empty stage; preserve that graceful degradation and just mark
-                # the result incomplete. The first pass (no prefix yet) still
-                # raises, since a rejected first call means no results at all.
-                upstream_error = exc
+            except (SwoopTransportError, SwoopUpstreamError) as exc:
+                # One failed branch must not sink the whole multi-city search:
+                # keep the rest and mark the result incomplete. The first pass
+                # (no prefix yet) still raises, since then there is no result.
+                branch_error = exc
                 is_complete = False
                 continue
             stage_candidates = _iter_raw_itineraries(stage_result)
@@ -414,10 +416,10 @@ def search_trip_options(
         )
         for prefix in prefixes[:max_results]
     ]
-    if not options and upstream_error is not None:
-        # Every beam branch was rejected upstream — this is an outage, not an
+    if not options and branch_error is not None:
+        # Every beam branch failed — this is an outage, not an
         # empty itinerary set. Surface it instead of an empty SearchResult.
-        raise upstream_error
+        raise branch_error
     result = SearchResult(results=options, price_range=None, is_complete=is_complete)
 
     return result
@@ -482,48 +484,133 @@ def _validate_selector(payload: dict[str, Any]) -> None:
             _require(all(isinstance(part, str) for part in identity), "selected flight")
 
 
-def resolve_trip_selector(
-    selector: str,
-    *,
-    transport: TransportConfig = TransportConfig(),
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[Itinerary], int]:
+class _FlightGone(ValueError):
+    """The selector is sound, but Google no longer lists its flight."""
+
+
+def _load_selector(selector: str) -> dict[str, Any]:
     try:
         payload = decode_trip_selector(selector)
         _validate_selector(payload)
     except (TypeError, AttributeError, KeyError) as exc:
         raise ValueError("invalid selector context") from exc
+    return payload
+
+
+def _raise_if_from_page(result: Optional[RawSearchResult]) -> None:
+    """The page lists only some flights, so one missing there may still be on sale."""
+    if result is not None and result._rejection is not None:
+        raise result._rejection
+
+
+def _cheapest(candidates: list[Itinerary]) -> Itinerary:
+    return min(candidates, key=lambda itinerary: itinerary.price or float("inf"))
+
+
+def _search_selector_leg(
+    payload: dict[str, Any],
+    selected_legs: list[list[list[Any]]],
+    transport: TransportConfig,
+) -> Optional[RawSearchResult]:
+    """Run the selector's own search for the leg after ``selected_legs``."""
+    return _search_from_legs(
+        _with_selected_prefix(payload["query_legs"], selected_legs),
+        cabin=payload["cabin"],
+        passengers=payload["passengers"],
+        sort=payload.get("sort", SORT_DEPARTURE_TIME),
+        transport=transport,
+        exclude_basic_economy=payload["cabin"] == "economy" and not payload["include_basic_economy"],
+        retain_raw=False,
+    )
+
+
+def _find_selected_flights(payload: dict[str, Any], transport: TransportConfig) -> list[Itinerary]:
+    """Look up each flight the selector names, with today's price and token."""
+    found: list[Itinerary] = []
+    selected_legs = payload["selected_legs"]
+    for index, flights in enumerate(selected_legs):
+        result = _search_selector_leg(payload, selected_legs[:index], transport)
+        itinerary = _match_itinerary_by_selected_segments(_iter_raw_itineraries(result), flights)
+        if itinerary is None:
+            _raise_if_from_page(result)
+            raise _FlightGone("selector itinerary no longer available")
+        found.append(itinerary)
+    return found
+
+
+def resolve_trip_selector(
+    selector: str,
+    *,
+    transport: TransportConfig = TransportConfig(),
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[Itinerary], int]:
+    payload = _load_selector(selector)
     transport = _selector_transport(payload, transport)
     request_legs = [_copy_request_leg(leg) for leg in payload["query_legs"]]
-    selected_legs = payload["selected_legs"]
-    resolved: list[Itinerary] = []
-    rpc_calls = 0
+    resolved = _find_selected_flights(payload, transport)
 
-    replay_sort = payload.get("sort", SORT_DEPARTURE_TIME)
-    exclude_basic = payload["cabin"] == "economy" and not payload["include_basic_economy"]
+    selected_legs = list(payload["selected_legs"])
+    while len(resolved) < len(request_legs):
+        # The caller left this flight open. The price on their search result is
+        # for the cheapest one.
+        candidates = _iter_raw_itineraries(_search_selector_leg(payload, selected_legs, transport))
+        if not candidates:
+            raise _FlightGone("selector itinerary no longer available")
+        resolved.append(_cheapest(candidates))
+        selected_legs.append(_build_selected_legs(resolved[-1]))
 
-    for index in range(len(request_legs)):
-        staged_legs = _with_selected_prefix(request_legs, selected_legs[:index])
-        stage_result = _search_from_legs(
-            staged_legs,
-            cabin=payload["cabin"],
-            passengers=payload["passengers"],
-            sort=replay_sort,
-            transport=transport,
-            exclude_basic_economy=exclude_basic,
-            retain_raw=False,
-        )
-        rpc_calls += 1
-        candidates = _iter_raw_itineraries(stage_result)
-        if index < len(selected_legs):
-            itinerary = _match_itinerary_by_selected_segments(candidates, selected_legs[index])
-        else:
-            # Auto-select first candidate (e.g. return leg from roundtrip fast path)
-            itinerary = candidates[0] if candidates else None
-        if itinerary is None:
-            raise ValueError("selector itinerary no longer available")
-        resolved.append(itinerary)
+    return payload, request_legs, resolved, len(request_legs)
 
-    return payload, request_legs, resolved, rpc_calls
+
+def search_next_leg(
+    selector: str,
+    *,
+    transport: TransportConfig = TransportConfig(),
+) -> SearchResult:
+    """List every flight you can take after the ones a selector names.
+
+    A round-trip search lists outbound flights only. Pass the selector of the
+    one you want to get its return flights. Each result holds the whole trip so
+    far, and its price is the trip total.
+
+    Args:
+        selector: Selector of a result that still has a flight to choose.
+        transport: HTTP transport configuration (default ``TransportConfig()``).
+
+    Returns:
+        A :class:`SearchResult`, empty if the chosen flight is no longer listed.
+
+    Raises:
+        ValueError: If the selector is damaged or already names every flight.
+        SwoopUpstreamError: If Google rejects the request. See :func:`search`
+            for the full transport-error set.
+    """
+    payload = _load_selector(selector)
+    request_legs = payload["query_legs"]
+    if len(payload["selected_legs"]) == len(request_legs):
+        raise ValueError("selector already names every flight of the trip")
+    transport = _selector_transport(payload, transport)
+    try:
+        chosen = _find_selected_flights(payload, transport)
+    except _FlightGone:
+        return SearchResult()
+    result = _search_selector_leg(payload, payload["selected_legs"], transport)
+    return SearchResult(
+        results=[
+            _build_trip_option(
+                request_legs,
+                [*chosen, itinerary],
+                cabin=payload["cabin"],
+                passengers=payload["passengers"],
+                include_basic_economy=payload["include_basic_economy"],
+                sort=payload.get("sort", SORT_DEPARTURE_TIME),
+                transport=transport,
+            )
+            for itinerary in _iter_raw_itineraries(result)
+        ],
+        price_range=result.price_range if result else None,
+        price_insights=result.price_insights if result else None,
+        is_complete=result is None or result._rejection is None,
+    )
 
 
 def price_selected_trip(
@@ -568,8 +655,8 @@ def price_selected_trip(
                 transport=transport,
             )
             rpc_calls += 1
-        except SwoopUpstreamError:
-            # A Google outage during the bookable-price lookup must surface, not
+        except (SwoopTransportError, SwoopUpstreamError):
+            # An outage during the bookable-price lookup must surface, not
             # silently fall back to the unverified search estimate — the price
             # docstrings promise SwoopUpstreamError. Other booking failures
             # (parse, transient HTTP) stay best-effort and degrade to base_price.
@@ -646,7 +733,7 @@ def resolve_selected_trip(
             return [], [], rpc_calls
 
         selection = "auto"
-        selected_itinerary = candidates[0]
+        selected_itinerary = _cheapest(candidates)
         if requested_flight is not None:
             carrier, number = parse_flight_number(requested_flight)
             matched = [
@@ -655,6 +742,7 @@ def resolve_selected_trip(
                 if itinerary_matches_flight(itinerary, carrier, number)
             ]
             if not matched:
+                _raise_if_from_page(stage_result)
                 return [], [], rpc_calls
             selected_itinerary = matched[0]
             selection = "explicit"
@@ -677,6 +765,7 @@ def price_trip_selector(
         )
     except ValueError:
         return None
+    named = len(payload["selected_legs"])
     return price_selected_trip(
         request_legs,
         itineraries,
@@ -685,6 +774,7 @@ def price_trip_selector(
         include_basic_economy=payload["include_basic_economy"],
         transport=_selector_transport(payload, transport),
         rpc_calls=rpc_calls,
+        selections=["explicit"] * named + ["auto"] * (len(itineraries) - named),
     )
 
 

@@ -6,12 +6,13 @@ web app uses when showing "more flights." Supports time-window filtering.
 Based on reverse-engineering from punitarani/fli.
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import logging
 import threading
 import urllib.parse
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from ._booking import (
     _classify_fare_family,
@@ -37,6 +38,7 @@ from .exceptions import (
     SwoopHTTPError,
     SwoopParseError,
     SwoopRateLimitError,
+    SwoopTransportError,
     SwoopUpstreamError,
 )
 from .models import Passengers, TransportConfig
@@ -164,6 +166,7 @@ def _build_filters_from_legs(
     passengers: Passengers = Passengers(),
     sort: int = SORT_TOP,
     exclude_basic_economy: bool = False,
+    every_flight: bool = True,
 ) -> list[Any]:
     """Build the shopping filters payload from normalized leg definitions."""
     seat_type = CABIN_CLASS_MAP.get(cabin, 1)
@@ -204,7 +207,7 @@ def _build_filters_from_legs(
             1 if exclude_basic_economy else None,    # [28] exclude basic economy
         ],
         sort,                                        # sort order
-        0,                                           # constant
+        1 if every_flight else 0,                    # 0 = the short list above "View more flights"
         0,                                           # constant
         2,                                           # constant
     ]
@@ -240,6 +243,7 @@ def _search_from_legs(
     sort: int = SORT_DEPARTURE_TIME,
     transport: TransportConfig = TransportConfig(),
     exclude_basic_economy: bool = False,
+    every_flight: bool = True,
     retain_raw: bool = True,
 ) -> Optional[RawSearchResult]:
     """Search Google Flights from normalized leg definitions."""
@@ -249,6 +253,7 @@ def _search_from_legs(
         passengers=passengers,
         sort=sort,
         exclude_basic_economy=exclude_basic_economy,
+        every_flight=every_flight,
     )
     encoded_body = _encode_f_req_payload(filters)
 
@@ -271,6 +276,7 @@ def _search_from_legs(
             # The page leaves its lists null for trips it does not render
             # (multi-city, some parties with children), so empty proves nothing.
             raise
+        result._rejection = rejection
     if isinstance(result, RawSearchResult):
         if not retain_raw:
             result._raw = []
@@ -424,6 +430,15 @@ def _apply_country(url: str, country: Optional[str]) -> str:
 _MIN_ATTEMPT_SECONDS = 1
 
 
+@contextmanager
+def _transport_errors() -> Iterator[None]:
+    """Turn any failure of the HTTP client into ``SwoopTransportError``."""
+    try:
+        yield
+    except Exception as exc:
+        raise SwoopTransportError(f"Could not reach Google Flights: {exc}") from exc
+
+
 def _post_with_retry(
     client: Any,
     url: str,
@@ -444,6 +459,7 @@ def _post_with_retry(
         SwoopRateLimitError: If 429 persists after all retries, or no time is
             left for another one.
         SwoopHTTPError: If a non-200/non-429 response is received.
+        SwoopTransportError: If no usable response arrives.
     """
     import random
     import time
@@ -455,10 +471,11 @@ def _post_with_retry(
     # make range() empty, fall off the end, and return None — crashing callers
     # that dereference `res.text`.
     for attempt in range(max(1, 1 + transport.retries)):
-        res = client.post(url, content=body, headers=headers, timeout=max(0, deadline - time.monotonic()))
-        if res.status_code == 200:
-            logger.debug("HTTP 200 from %s (%d bytes)", short_url, len(res.text))
-            return res
+        with _transport_errors():
+            res = client.post(url, content=body, headers=headers, timeout=max(0, deadline - time.monotonic()))
+            if res.status_code == 200:  # primp reads the body on .text, which can fail too
+                logger.debug("HTTP 200 from %s (%d bytes)", short_url, len(res.text))
+                return res
         if res.status_code == 429 and attempt < transport.retries:
             delay = (2 ** attempt) + random.uniform(0, 1)
             if time.monotonic() + delay + _MIN_ATTEMPT_SECONDS > deadline:

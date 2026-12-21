@@ -139,6 +139,7 @@ class TestSearchFallback:
         result = swoop.search("JFK", "LAX", DATE)
         assert result.results
         assert all(option.selector for option in result.results)
+        assert not result.is_complete  # the page carries Google's short list
 
     @pytest.mark.parametrize("sort,key", [
         (rpc.SORT_CHEAPEST, lambda i: i.price),
@@ -168,7 +169,8 @@ class TestSearchFallback:
     def test_page_is_not_loaded_when_rpc_works(self, monkeypatch):
         body = ")]}'" + json.dumps([["wrb.fr", None, json.dumps(_shopping_data())]])
         monkeypatch.setattr(rpc, "_http_post", lambda *a, **kw: FakeHTTPResponse(200, body))
-        assert swoop.search("JFK", "LAX", DATE).results  # conftest client raises on GET
+        result = swoop.search("JFK", "LAX", DATE)  # conftest client raises on GET
+        assert result.results and result.is_complete
 
     @pytest.mark.parametrize("page", [
         _Page("<title>Verifying...</title>", url="https://www.google.com/sgsync?url=x"),

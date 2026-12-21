@@ -104,6 +104,7 @@ class TestSearchFormatters:
                     legs=[
                         TripLeg(origin="JFK", destination="LAX", date="2026-04-15", itinerary=outbound),
                         TripLeg(origin="LAX", destination="SFO", date="2026-04-18", itinerary=onward),
+                        TripLeg(origin="SFO", destination="JFK", date="2026-04-21", itinerary=None),
                     ],
                 )
             ],
@@ -115,14 +116,14 @@ class TestSearchFormatters:
             origin="JFK",
             destination="SFO",
             date="2026-04-15",
-            legs=[("JFK", "LAX", "2026-04-15"), ("LAX", "SFO", "2026-04-18")],
+            legs=[("JFK", "LAX", "2026-04-15"), ("LAX", "SFO", "2026-04-18"), ("SFO", "JFK", "2026-04-21")],
             price_commands=["swoop price --selector 'selector-1'"],
         )
 
         out = capsys.readouterr().out
         assert "JFK -> LAX" in out
         assert "LAX -> SFO" in out
-        assert "Results truncated" in out
+        assert "--max-results" in out and "--time-budget" in out
         assert "swoop price --selector 'selector-1'" in out
 
 

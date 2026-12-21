@@ -214,6 +214,32 @@ def _build_price_selector_command(selector: str) -> str:
     return f"swoop price --selector {_shell_quote_force(selector)}"
 
 
+def _print_search_results(
+    result, query: _SearchFormatKwargs, *, output_format: str, no_color: bool, show_price_commands: bool
+) -> None:
+    """Print a search result the way ``swoop search`` and ``swoop next`` share."""
+    from .formatters import (
+        format_search_brief,
+        format_search_csv,
+        format_search_json,
+        format_search_table,
+    )
+
+    limit = query.get("limit")
+    if show_price_commands:
+        shown = result.results[:limit] if limit else result.results
+        query["price_commands"] = [_build_price_selector_command(option.selector) for option in shown]
+
+    if output_format == "table":
+        format_search_table(result, no_color=no_color, **query)
+    elif output_format == "json":
+        format_search_json(result, **query)
+    elif output_format == "csv":
+        format_search_csv(result, limit=limit)
+    else:
+        format_search_brief(result, limit=limit, price_commands=query.get("price_commands"))
+
+
 def _query_legs_from_price_result(result):
     """Build formatter query legs from a PriceResult."""
     return [
@@ -324,13 +350,6 @@ def search_cmd(
     """
     from swoop.exceptions import SwoopError
 
-    from .formatters import (
-        format_search_brief,
-        format_search_csv,
-        format_search_json,
-        format_search_table,
-    )
-
     configure_verbose_logging(ctx, verbose)
     quiet = resolve_quiet(quiet)
     err = _err_console(no_color)
@@ -416,7 +435,7 @@ def search_cmd(
         except SwoopError as e:
             handle_rpc_error(e, err=err, ctx=ctx)
 
-    if result is None or not result.results:
+    if not result.results:
         if has_leg:
             err.print("[yellow]No flights found for the requested trip.[/yellow]")
         else:
@@ -424,9 +443,10 @@ def search_cmd(
                 f"[yellow]No flights found for {origin} -> {destination} "
                 f"on {date}.[/yellow]"
             )
+        if flight_number is not None and not result.is_complete:
+            err.print("[yellow]Google sent only its short list. The flight may still be on sale.[/yellow]")
         ctx.exit(1)
 
-    assert result is not None  # narrowed by the ctx.exit(1) above
     if has_leg:
         display_origin: str = leg[0][0]
         display_destination: str = leg[-1][1]
@@ -438,38 +458,87 @@ def search_cmd(
         display_origin = origin
         display_destination = destination
         display_date = date
-    display_return_date = None if has_leg else return_date
-    display_options = list(result.results[:limit]) if limit else list(result.results)
-    price_commands = None
-    if show_price_commands:
-        price_commands = [
-            _build_price_selector_command(option.selector)
-            for option in display_options
-        ]
-    fmt_kwargs: _SearchFormatKwargs = {
+    query: _SearchFormatKwargs = {
         "origin": display_origin,
         "destination": display_destination,
         "date": display_date,
+        "return_date": None if has_leg else return_date,
+        "legs": list(leg) if has_leg else None,
         "cabin": cabin,
         "adults": passengers,
-        "return_date": display_return_date,
-        "legs": list(leg) if has_leg else None,
         "limit": limit,
-        "price_commands": price_commands,
     }
+    _print_search_results(
+        result, query, output_format=output_format, no_color=no_color, show_price_commands=show_price_commands
+    )
 
-    if output_format == "table":
-        format_search_table(result, no_color=no_color, **fmt_kwargs)
-    elif output_format == "json":
-        format_search_json(result, **fmt_kwargs)
-    elif output_format == "csv":
-        format_search_csv(result, limit=limit)
-    elif output_format == "brief":
-        format_search_brief(
-            result,
-            limit=limit,
-            price_commands=fmt_kwargs["price_commands"],
-        )
+
+@click.command("next")
+@click.argument("selector")
+@click.option("-l", "--limit", type=int, default=None, help="Max results to display.")
+@click.option("--show-price-commands", is_flag=True, default=False,
+              help="Show copy/paste `swoop price --selector ...` commands for displayed rows.")
+@click.option("--proxy", type=str, default=None, help="HTTP/SOCKS5 proxy URL.")
+@click.option("--timeout", type=int, default=90, show_default=True, help="HTTP timeout in seconds.")
+@click.option("--retries", type=int, default=2, show_default=True, help="Retries on rate limit.")
+@_output_options(["table", "json", "csv", "brief"])
+@click.pass_context
+def next_cmd(
+    ctx, selector, limit, show_price_commands, proxy, timeout, retries,
+    output_format, no_color, quiet, verbose,
+):
+    """List the return flights for a chosen outbound flight.
+
+    SELECTOR comes from a round-trip search (-o json or --show-price-commands).
+    Prices are trip totals.
+
+    \b
+    Example:
+      SELECTOR=$(swoop search JFK LAX 2027-06-15 -r 2027-06-22 -o json | jq -r '.results[0].selector')
+      swoop next "$SELECTOR"
+    """
+    import swoop
+    from swoop._selection import decode_trip_selector
+    from swoop.exceptions import SwoopError
+
+    configure_verbose_logging(ctx, verbose)
+    quiet = resolve_quiet(quiet)
+    err = _err_console(no_color)
+
+    spinner = err.status("[bold]Searching flights...[/bold]") if (not quiet and output_format == "table") else nullcontext()
+    with spinner:
+        try:
+            result = swoop.search_next_leg(
+                selector, transport=swoop.TransportConfig(timeout=timeout, retries=retries, proxy=proxy)
+            )
+        except ValueError as e:
+            err.print(f"[red]Error: {e}[/red]")
+            ctx.exit(2)
+        except SwoopError as e:
+            handle_rpc_error(e, err=err, ctx=ctx)
+
+    if not result.results:
+        err.print("[yellow]No flights found. The chosen flight may no longer be on sale.[/yellow]")
+        ctx.exit(1)
+
+    chosen = decode_trip_selector(selector)
+    legs = chosen["query_legs"]
+    round_trip = [(leg["origin"], leg["destination"]) for leg in legs[1:]] == [
+        (legs[0]["destination"], legs[0]["origin"])
+    ]
+    query: _SearchFormatKwargs = {
+        "origin": legs[0]["origin"],
+        "destination": legs[0 if round_trip else -1]["destination"],
+        "date": legs[0]["date"],
+        "return_date": legs[1]["date"] if round_trip else None,
+        "legs": None if round_trip else [(leg["origin"], leg["destination"], leg["date"]) for leg in legs],
+        "cabin": chosen["cabin"],
+        "adults": chosen["passengers"].adults,
+        "limit": limit,
+    }
+    _print_search_results(
+        result, query, output_format=output_format, no_color=no_color, show_price_commands=show_price_commands
+    )
 
 
 @click.command("price")

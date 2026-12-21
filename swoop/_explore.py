@@ -36,7 +36,7 @@ from .builders import CABIN_CLASS_MAP, CabinClass, ItinerarySummary
 from .decoder import _safe_get, raise_if_error_envelope
 from .exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError
 from .models import ExploreDestination, ExploreResult, Passengers, TransportConfig
-from .rpc import _apply_country, _encode_f_req_payload, _get_client, _post_with_retry
+from .rpc import _apply_country, _encode_f_req_payload, _get_client, _post_with_retry, _transport_errors
 
 logger = logging.getLogger(__name__)
 
@@ -328,12 +328,14 @@ def _get_browser_params(
                 cached = _browser_params_cache.get(key)
             if cached:
                 return cached, True
-        page = client.get(
-            page_url,
-            headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
-            timeout=transport.timeout,
-        )
-        params = _browser_params(page.text)
+        with _transport_errors():
+            page = client.get(
+                page_url,
+                headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
+                timeout=transport.timeout,
+            )
+            html = page.text
+        params = _browser_params(html)
         if _params_complete(params):
             with _browser_params_lock:
                 _browser_params_cache[key] = params

@@ -45,6 +45,7 @@ from .exceptions import (
     SwoopHTTPError,
     SwoopParseError,
     SwoopRateLimitError,
+    SwoopTransportError,
     SwoopUpstreamError,
 )
 from .builders import CabinClass, SearchLeg
@@ -79,6 +80,7 @@ from ._selection import (
     price_selected_trip,
     price_trip_selector,
     resolve_selected_trip,
+    search_next_leg,
     search_trip_options,
 )
 from ._validate import (
@@ -294,6 +296,7 @@ def search(
         A trip-level :class:`SearchResult` with shopping totals.
 
     Raises:
+        SwoopTransportError: If no response arrives (timeout, DNS, connection).
         SwoopHTTPError: If Google Flights returns a non-200 response.
         SwoopRateLimitError: If Google Flights returns HTTP 429.
         SwoopUpstreamError: If Google rejects the request with a structured
@@ -465,7 +468,10 @@ def price_selector(
     """Look up the current bookable fare for an itinerary selector.
 
     Selectors come from trip-level search results and preserve the exact
-    itinerary identity across CLI or API calls.
+    itinerary identity across CLI or API calls. If the selector leaves a flight
+    open, such as the return of a round trip, the cheapest one is priced and its
+    :attr:`ResolvedLeg.selection` is ``"auto"``. Use :func:`search_next_leg` to
+    choose it yourself.
 
     Args:
         selector: Opaque selector from :func:`search` or :func:`search_legs`.
@@ -1170,6 +1176,7 @@ __all__ = [
     # Functions
     "search",
     "search_legs",
+    "search_next_leg",
     "check_price",
     "price_selector",
     "price_legs",
@@ -1222,6 +1229,7 @@ __all__ = [
     "SwoopHTTPError",
     "SwoopParseError",
     "SwoopRateLimitError",
+    "SwoopTransportError",
     "SwoopUpstreamError",
     # Constants
     "SORT_TOP",

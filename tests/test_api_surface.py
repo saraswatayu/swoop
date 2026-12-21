@@ -40,7 +40,7 @@ class TestFrozenExports:
     EXPECTED_ALL = {
         # Functions
         "search",
-        "search_legs",
+        "search_legs", "search_next_leg",
         "check_price",
         "price_selector",
         "price_legs",

@@ -80,6 +80,7 @@ from ._selection import (
     price_selected_trip,
     price_trip_selector,
     resolve_selected_trip,
+    search_next_leg,
     search_trip_options,
 )
 from ._validate import (
@@ -467,7 +468,10 @@ def price_selector(
     """Look up the current bookable fare for an itinerary selector.
 
     Selectors come from trip-level search results and preserve the exact
-    itinerary identity across CLI or API calls.
+    itinerary identity across CLI or API calls. If the selector leaves a flight
+    open, such as the return of a round trip, the cheapest one is priced and its
+    :attr:`ResolvedLeg.selection` is ``"auto"``. Use :func:`search_next_leg` to
+    choose it yourself.
 
     Args:
         selector: Opaque selector from :func:`search` or :func:`search_legs`.
@@ -1172,6 +1176,7 @@ __all__ = [
     # Functions
     "search",
     "search_legs",
+    "search_next_leg",
     "check_price",
     "price_selector",
     "price_legs",

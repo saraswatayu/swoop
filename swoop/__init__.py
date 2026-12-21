@@ -814,7 +814,8 @@ def explore(
 
     About two thirds of the destinations carry the fare from Google's map; use
     :func:`price_explore` for a bookable price. ``explore`` picks places worth
-    a visit, while :func:`deals` picks fares that are cheaper than usual.
+    a visit, while :func:`deals` picks fares that are cheaper than usual. Each
+    destination names its fare's currency; ``transport.currency`` has no effect.
 
     The Explore RPC returns the full destination set; ``destinations``,
     ``exclude_destinations``, ``region``, and ``trip_length`` narrow it

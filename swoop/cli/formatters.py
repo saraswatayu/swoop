@@ -934,8 +934,6 @@ def _explore_date_range(d) -> str:
 
 def _explore_price(d) -> str:
     """The fare, naming its airport when that is not the destination's."""
-    if d.price is None:
-        return "—"
     price = _format_price(d.price, d.currency)
     return f"{price} ({d.price_airport})" if d.price_airport not in (None, d.destination) else price
 
@@ -953,7 +951,7 @@ def format_explore_table(
 
     table = Table(title=f"Explore from {result.origin} ({cabin})", show_lines=False)
     table.add_column("#", style="dim", width=3)
-    table.add_column("Destination", min_width=20)
+    table.add_column("Destination", min_width=14)
     table.add_column("Airport", width=7)
     table.add_column("Dates", min_width=12)
     table.add_column("Price", justify="right")

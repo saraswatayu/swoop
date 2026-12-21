@@ -66,7 +66,7 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 | Booking page redirects to `/sgsync` ("Verifying...") | A bot check. swoop stops there by design; do not reset cookies or forge a BotGuard signature to pass it. |
 | `price_insights` is usually `None` | Google sends `data[5]` only on the public page, so it exists only when `_page.py` served the search. |
 | Public page has null flight lists | Seen for multi-city trips and some parties with children. It is not proof of "no flights", so `_search_from_legs` re-raises the rejection. |
-| Explore fares come in later chunks | `GetExploreDestinations` streams destinations first, then fares at `inner[4][0]`, keyed by place id. `_extract_inner` joins them. About a third of destinations have none, and about 8% of fares land at another airport nearby (`price_airport`). |
+| Explore fares come in later chunks | `GetExploreDestinations` streams destinations first, then fares at `inner[4][0]`, keyed by place id. `_extract_inner` joins them. About a third of destinations have none, and about 10% of fares land at another airport, up to 300 miles away (`price_airport`). |
 | Explore result count = geographic scope | Not a fixed count. The IATA-origin form returns a regional subset (~24 from JFK); a Google place_id origin + flag `4` returns the full worldwide set (~85). place_id resolution is a documented future enhancement; canary asserts `>= 1`. |
 | Explore supports one-way | Unlike deals (roundtrip-only), `GetExploreDestinations` honors `trip_type=2` with a single segment — verified live. `one_way=True` → each `ExploreDestination.return_date` is `None`. |
 

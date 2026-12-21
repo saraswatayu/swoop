@@ -146,6 +146,14 @@ class TestParse:
         (dest,) = parse_explore_payload(inner, origin="JFK").destinations
         assert (dest.price, dest.currency, dest.price_airport) == (None, None, None)
 
+    @pytest.mark.parametrize("price", [None, "157", 157.5, True])
+    def test_fare_needs_a_whole_price(self, price):
+        from swoop._explore import _extract_inner, _parse_fare
+        fare = next(f for f in _extract_inner((FIX / "jfk_response.txt").read_text())[4][0] if f[1])
+        assert _parse_fare(fare)["currency"] == "USD"
+        fare[1][0][1] = price
+        assert _parse_fare(fare) == {}
+
     def test_error_fixture_raises(self):
         # error_response.txt is Google's structured ErrorResponse envelope
         # (gRPC 13). It now surfaces as the specific SwoopUpstreamError rather
@@ -726,7 +734,7 @@ class TestExploreCLI:
         ("table", ["$157", "$344 (SAF)"]),
         ("brief", ["$157", "$344 (SAF)"]),
         ("csv", ["157,USD,BOS", "344,USD,SAF"]),
-        ("json", ['"price": 157', '"price_airport": "SAF"']),
+        ("json", ['"price": 157', '"currency": "USD"', '"price_airport": "SAF"']),
     ])
     def test_fares_shown(self, monkeypatch, output, expected):
         import swoop
@@ -740,6 +748,16 @@ class TestExploreCLI:
         out = self._run(["explore", "JFK", "-o", output, "-q"])
         assert out.exit_code == 0
         assert all(text in out.output for text in expected), out.output
+
+    def test_table_fits_80_columns(self, monkeypatch, capsys):
+        from swoop._explore import _extract_inner, parse_explore_payload
+        from swoop.cli.formatters import format_explore_table
+
+        monkeypatch.setenv("COLUMNS", "80")
+        text = (FIX / "jfk_response.txt").read_text()
+        format_explore_table(parse_explore_payload(_extract_inner(text), origin="JFK"), no_color=True)
+        rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("│")]
+        assert rows and all(line.endswith("│") for line in rows)
 
     def test_brief_limit(self, monkeypatch):
         import swoop

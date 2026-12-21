@@ -17,7 +17,7 @@ Fares arrive in later chunks at ``inner[4][0]``, one row per place_id:
     [0]  place_id              [1]  [[null, price], itinerary summary token]
     [6]  [airline, airline name, stops, minutes, null, airport IATA, ...]
 Checked on four recorded responses: the token's dates equal the destination's
-in all 229 fares, but about 8% fly to another airport near it.
+in all 229 fares, but 23 land at another airport, up to 300 miles away.
 
 The origin block is ``[[[code, flag]]]``. The IATA + flag ``0`` form returns a
 region-scoped subset; a Google place_id origin + flag ``4`` returns the full
@@ -196,9 +196,8 @@ def _parse_destination(
     children: int = 0, infants_in_seat: int = 0, infants_on_lap: int = 0,
     max_stops: Optional[int] = None, one_way: bool = False, fare: Any = None,
 ) -> Optional[ExploreDestination]:
-    place_id = _safe_get(row, [0])
     name = _safe_get(row, [2])
-    if not isinstance(place_id, str) or not isinstance(name, str):
+    if not isinstance(name, str):
         return None
     lat, lon = _float_pair(_safe_get(row, [1]))
     return ExploreDestination(
@@ -206,7 +205,7 @@ def _parse_destination(
         destination=_opt_str(_safe_get(row, [15])),
         destination_name=name,
         destination_country=_opt_str(_safe_get(row, [4])) or "",
-        place_id=place_id,
+        place_id=row[0],
         latitude=lat,
         longitude=lon,
         departure_date=_opt_str(_safe_get(row, [11])),

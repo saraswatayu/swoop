@@ -393,10 +393,11 @@ prices = price_explore_all(result.destinations[:10])
 
 > [!NOTE]
 > `price` is the fare on Google's Explore map. About a third of destinations have
-> none, and some fares land at another airport nearby, which `price_airport`
-> names. `price_explore()` (or `price_explore_all()` for many at once) finds a
-> bookable price. The filters narrow the set client-side, and `trip_length` is
-> roundtrip-only.
+> none. About one fare in ten lands at a different airport, sometimes hours away;
+> `price_airport` names it. `price_explore()` (or `price_explore_all()` for many
+> at once) finds a bookable price to `destination`. `currency` says what each
+> fare is in; `TransportConfig(currency=...)` has no effect here. The filters
+> narrow the set client-side, and `trip_length` is roundtrip-only.
 
 CLI: `swoop explore JFK` (add `--one-way`, `--region europe`, `--trip-length 5-10`, `--destination LIS`, `-o json -q | jq`).
 

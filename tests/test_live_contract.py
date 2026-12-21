@@ -410,8 +410,9 @@ class TestExploreContract:
     """Canary for the GetExploreDestinations RPC (destination discovery).
 
     Asserts the structural contract: a non-empty destination set with names,
-    place ids and some fares, and the one-way variant carrying no return dates. Count is geographic-scope-driven
-    and variable, so we assert ``>= 1`` rather than an exact number.
+    place ids and some fares, and the one-way variant carrying no return dates.
+    Count is geographic-scope-driven and variable, so we assert ``>= 1`` rather
+    than an exact number.
     """
 
     def test_roundtrip_explore_returns_destinations(self):

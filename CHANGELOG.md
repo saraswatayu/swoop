@@ -11,8 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`TransportConfig.currency`** and `--currency` choose the display currency without changing the country of sale. Selectors remember the country and currency they were found with.
 - **`SearchResult.price_insights`** and `RawSearchResult.price_insights`: Google's price level, the typical price band and about 60 days of fares by date, as the new `PriceInsights` and `PriceInsightPoint`. Google sends them only on its public page, so they are `None` when the RPC answers.
-
-- **`explore()` returns fares.** `ExploreDestination` has `price`, `currency` and `price_airport`, and every `swoop explore` output shows them. Google already sent these fares, for about two thirds of destinations, and swoop dropped them.
+- **`explore()` returns fares.** `ExploreDestination` has `price`, `currency` and `price_airport`, and every `swoop explore` output shows them. Google already sent these fares, for about two thirds of destinations, and swoop dropped them. `TransportConfig.currency` has no effect on `explore()`.
 
 ### Changed
 

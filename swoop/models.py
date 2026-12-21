@@ -416,13 +416,14 @@ class ExploreDestination:
     """A single destination suggestion from Google Flights Explore.
 
     ``price`` is the fare on Google's Explore map for these dates, or ``None``
-    when it shows none; :func:`swoop.price_explore` finds a bookable one.
-    ``price_airport`` is where that fare lands, which can be another airport
-    near ``destination``. ``departure_date`` /
-    ``return_date`` are Google's per-destination suggestions; ``return_date``
-    is ``None`` for one-way queries. ``origin`` and the ``query_*`` fields are
-    denormalized so :func:`swoop.price_explore` / :meth:`to_search_kwargs` are
-    self-contained, mirroring :class:`Deal`.
+    when it shows none. ``price_airport`` is where that fare lands: usually
+    ``destination``, sometimes an airport hours away. :func:`swoop.price_explore`
+    always prices the trip to ``destination``.
+
+    ``departure_date`` / ``return_date`` are Google's per-destination
+    suggestions; ``return_date`` is ``None`` for one-way queries. ``origin`` and
+    the ``query_*`` fields are denormalized so :func:`swoop.price_explore` /
+    :meth:`to_search_kwargs` are self-contained, mirroring :class:`Deal`.
     """
 
     origin: str

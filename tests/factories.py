@@ -171,6 +171,27 @@ def make_error_response(grpc_code: int = 13) -> str:
     return ")]}'" + json.dumps([make_error_frame(grpc_code)])
 
 
+def make_bare_error_response(grpc_code: int = 9) -> str:
+    """The compact rejection Google sends since late 2026: a lone status code,
+    with no ErrorResponse type url."""
+    return ")]}'\n\n" + json.dumps(
+        [["wrb.fr", None, None, None, None, [grpc_code]], ["di", 63], ["af.httprm", 62, "-1", 10]]
+    )
+
+
+def make_page_html(filters: list, data: object) -> str:
+    """A public Google Flights page: the request it ran, then its ds:1 payload."""
+    request = json.dumps([[], filters]).replace("&", "\\u0026")
+    return (
+        "<!doctype html><script>var AF_dataServiceRequests = "
+        "{'ds:0' : {id:'HKwllf',request:[null,\"x\"]},"
+        f"'ds:1' : {{id:'LqxFAb',request:{request}}}}}; var AF_x = 1;</script>"
+        "<script>AF_initDataCallback({key: 'ds:0', hash: '1', data:[1], sideChannel: {}});</script>"
+        f"<script>AF_initDataCallback({{key: 'ds:1', hash: '9', data:{json.dumps(data)}, "
+        "sideChannel: {}});</script>"
+    )
+
+
 def make_brand_block(code: str = "DELTA MAIN CLASSIC", label: str = "Delta Main Classic") -> list:
     """Build a brand block for booking options."""
     block = [None] * 22

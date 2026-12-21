@@ -13,19 +13,24 @@ from click.testing import CliRunner
 
 from swoop import Deal, DealsResult, deals
 from swoop._deals import (
-    _build_deals_payload,
+    _build_deals_request,
     _currency_header,
     _format_date,
     _parse_deal,
     _parse_streaming_response,
 )
 from swoop.exceptions import SwoopUpstreamError
+from swoop.rpc import _encode_f_req_payload
 from tests.factories import make_error_frame
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "responses"
 
 
 _DEALS_ERROR_FRAME = make_error_frame()
+
+
+def _build_deals_payload(origin, **kwargs) -> str:
+    return _encode_f_req_payload(_build_deals_request(origin, **kwargs))
 
 
 class TestDealsUpstreamError:

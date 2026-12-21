@@ -217,6 +217,20 @@ def _encode_f_req_payload(payload: list[Any]) -> str:
     return urllib.parse.quote(wrapped)
 
 
+def _sort_like_rpc(result: RawSearchResult, sort: int) -> RawSearchResult:
+    """Order a page result as the RPC would; page URLs carry no sort order."""
+    keys: dict[int, Any] = {
+        SORT_CHEAPEST: lambda i: float("inf") if i.price is None else i.price,
+        SORT_DEPARTURE_TIME: lambda i: (i.departure_date, i.departure_time),
+        SORT_ARRIVAL_TIME: lambda i: (i.arrival_date, i.arrival_time),
+        SORT_DURATION: lambda i: i.travel_time,
+    }
+    if sort in keys:
+        result.other = sorted([*result.best, *result.other], key=keys[sort])
+        result.best = []
+    return result
+
+
 def _search_from_legs(
     legs: list[dict[str, Any]],
     *,
@@ -228,15 +242,14 @@ def _search_from_legs(
     retain_raw: bool = True,
 ) -> Optional[RawSearchResult]:
     """Search Google Flights from normalized leg definitions."""
-    encoded_body = _encode_f_req_payload(
-        _build_filters_from_legs(
-            legs,
-            cabin=cabin,
-            passengers=passengers,
-            sort=sort,
-            exclude_basic_economy=exclude_basic_economy,
-        )
+    filters = _build_filters_from_legs(
+        legs,
+        cabin=cabin,
+        passengers=passengers,
+        sort=sort,
+        exclude_basic_economy=exclude_basic_economy,
     )
+    encoded_body = _encode_f_req_payload(filters)
 
     res = _http_post(
         SHOPPING_RPC_URL,
@@ -244,7 +257,19 @@ def _search_from_legs(
         transport=transport,
     )
 
-    result = _parse_rpc_response(res.text)
+    try:
+        result = _parse_rpc_response(res.text)
+    except SwoopUpstreamError as rejection:
+        from ._page import SEARCH_PAGE_URL, load_after_rejection
+
+        data = load_after_rejection(
+            SEARCH_PAGE_URL, filters[1], rejection=rejection, transport=transport
+        )
+        result = _sort_like_rpc(decode_result(data), sort)
+        if not (result.best or result.other):
+            # The page leaves its lists null for trips it does not render
+            # (multi-city, some parties with children), so empty proves nothing.
+            raise
     if isinstance(result, RawSearchResult):
         if not retain_raw:
             result._raw = []

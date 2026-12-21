@@ -2,6 +2,30 @@
 
 Upgrade notes for swoop. Each section shows the old call shape, the new one, and what (if anything) you have to change.
 
+## 0.8 → 0.9
+
+### `search()` returns more flights
+
+One-way and round-trip searches now return every flight, often four times as
+many as before. Use `sort=SORT_CHEAPEST` or slice `results` if you relied on a
+short list. `is_complete` is `False` when Google rejects the call and swoop
+reads its short public list instead.
+
+`check_price()` and `price_selector()` now raise `SwoopUpstreamError` when a
+flight is missing from that short list. They returned `None` before, although the
+flight could still be on sale. `None` now means Google's full list lacks it.
+
+### An open return flight is priced at its cheapest
+
+`check_price()` without a return flight number, and `price_selector()` on an
+outbound result, took the earliest return. They now take the cheapest, which is
+the total the search shows.
+
+### Connection failures raise `SwoopTransportError`
+
+What you need to do: replace `except primp.PrimpError` with
+`except swoop.SwoopTransportError`, or keep catching `SwoopError`.
+
 ## 0.7 → 0.8
 
 ### `timeout` covers the whole request

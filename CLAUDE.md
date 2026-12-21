@@ -56,6 +56,7 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 | Departure time format varies | Sometimes `[hour]`, sometimes `[hour, min]` — use `_safe_tuple` with defaults |
 | Roundtrip booking price | GetBookingResults return price IS the roundtrip total — don't sum outbound + return |
 | OTA sellers can be session-trust-gated | One seller back ≠ "no OTAs exist." On some routes (esp. domestic/ULCC like F9, TO) Google gates the OTA list behind session trust (signed-in account, residential IP, BotGuard `X-Goog-BatchExecute-Bgr` signature). swoop is signature-free, so it returns the unauthenticated view — verified identical to a signed-out Chrome (SFO→MNL=14 sellers, TLS→ALG=1). Reproduce with `scripts/replicate_ota_gating.py`. Signed transport is PR-welcome, not built. |
+| Search returns ~25 flights of 100+ | `filters[3]` picks the list: `0` = the short one above "View more flights", `1` = every flight. One-way and round trip send `1`; 3+ legs send `0` because beam search needs Google's ranking. The public page always has the short list, so `is_complete=False` there. |
 | `data[2]` (best flights) often null from RPC | All results come in `data[3]` instead |
 | Deals API is roundtrip-only | Upstream ignores `trip_type=2`; deals always come back with a return date. For one-way exploration use `search()` with explicit destination. |
 | Deals API ignores payload dates | Server picks its own ~4-month forward window; `depart_window` is enforced client-side in `_deals_filter.filter_deals`. |
@@ -74,7 +75,7 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 
 ```
 swoop/
-├── __init__.py       # Public API: search(), search_legs(), check_price(), price_selector(), price_legs(), deals(), search_deal(), price_deal(), explore(), price_explore(), price_explore_all(), watch_deals(), diff_deals(), dataclasses, version
+├── __init__.py       # Public API: search(), search_legs(), search_next_leg(), check_price(), price_selector(), price_legs(), deals(), search_deal(), price_deal(), explore(), price_explore(), price_explore_all(), watch_deals(), diff_deals(), dataclasses, version
 ├── __main__.py       # `python -m swoop` entry point
 ├── models.py         # Public trip-level + deals + explore models (SearchResult, TripOption, TripLeg, PriceResult, Deal, DealsResult, DealsDiff, PriceChange, ExploreDestination, ExploreResult)
 ├── rpc.py            # HTTP client — builds requests, calls Google Flights RPC, shared _post_with_retry
@@ -97,12 +98,14 @@ swoop/
 ├── flights_pb2.pyi   # Hand-written type stub for flights_pb2 (covers what builders.py touches)
 └── cli/
     ├── __init__.py   # Click group, main() entry point
-    ├── commands.py   # search_cmd, price_cmd, deals_cmd, explore_cmd definitions
+    ├── commands.py   # search_cmd, next_cmd, price_cmd, deals_cmd, explore_cmd definitions
     ├── formatters.py # Table/JSON/CSV/brief output renderers
     └── utils.py      # Custom Click types, time/date helpers
 ```
 
 **Trip search flow:** `search()` / `search_legs()` → `_selection.search_trip_options()` → staged Google RPC passes → `SearchResult`
+
+**Next-leg flow:** `search_next_leg(selector)` → `_selection._find_selected_flights()` (one search per chosen flight) → one search for the open leg → `SearchResult` of whole trips
 
 **Low-level flow:** `search_raw()` → Google RPC (or `_page.load_after_rejection()` if rejected) → `decoder.decode_result()` → `RawSearchResult`
 
@@ -142,9 +145,9 @@ swoop/
 | `_booking.py` | `parse_booking_payload()` — booking option extraction |
 | `_validate.py` | `validate_iata()` with optional airportsdata |
 | `exceptions.py` | `SwoopError`, `SwoopTransportError`, `SwoopHTTPError`, `SwoopRateLimitError`, `SwoopParseError`, `SwoopUpstreamError` |
-| `__init__.py` | Public re-exports: `search`, `search_legs`, `check_price`, `price_selector`, `price_legs`, `deals`, `search_deal`, `price_deal`, `explore`, `price_explore`, `price_explore_all`, `watch_deals`, `diff_deals`, all dataclasses, `Region`, etc. Also `_fetch_deals_per_origin`, `_price_cheapest` (internal). |
+| `__init__.py` | Public re-exports: `search`, `search_legs`, `search_next_leg`, `check_price`, `price_selector`, `price_legs`, `deals`, `search_deal`, `price_deal`, `explore`, `price_explore`, `price_explore_all`, `watch_deals`, `diff_deals`, all dataclasses, `Region`, etc. Also `_fetch_deals_per_origin`, `_price_cheapest` (internal). |
 | `cli/__init__.py` | Click group + `main()` entry point (uses `swoop.__version__` for `--version`) |
-| `cli/commands.py` | `search_cmd`, `price_cmd`, `deals_cmd`, `explore_cmd`, `_parse_trip_length` (shared deals/explore), `_SearchFormatKwargs` TypedDict for formatter kwargs |
+| `cli/commands.py` | `search_cmd`, `next_cmd`, `price_cmd`, `deals_cmd`, `explore_cmd`, `_parse_trip_length` (shared deals/explore), `_SearchFormatKwargs` TypedDict for formatter kwargs |
 | `cli/formatters.py` | Trip-level table, JSON, CSV (search + price + deals + explore), and brief formatters; shared `_csv_safe` escapes formula prefixes |
 | `cli/utils.py` | `IATACodeType`, `DateType`, `format_time()`, `format_duration()`, `resolve_quiet()`, `configure_verbose_logging()` (scoped to Click ctx) |
 | `flights_pb2.pyi` | Hand-written stub mirroring `flights.proto` — restores pyright on `PB.*` |
@@ -159,7 +162,7 @@ swoop/
 |-------|------|
 | Protobuf response schema | `.claude/docs/google-flights-protobuf-schema.md` |
 | Booking option parsing notes | `.claude/docs/booking-options-proto-notes.md` |
-| Version-to-version upgrade notes | `MIGRATION.md` (0.3 → 0.4, 0.4 → 0.5, 0.6 → 0.7, 0.7 → 0.8) |
+| Version-to-version upgrade notes | `MIGRATION.md` (0.3 → 0.4, 0.4 → 0.5, 0.6 → 0.7, 0.7 → 0.8, 0.8 → 0.9) |
 | Security policy and threat model | `SECURITY.md` |
 | Runnable end-user examples | `examples/README.md`, `examples/price_drop_watcher.py`, `examples/multi_city_finder.py`, `examples/deals_watcher.py` |
 | Diagnostic scripts shared helper | `scripts/_booking_helper.py` (fetch_booking_results — reused by the 7 record_*/sweep/validate scripts) |

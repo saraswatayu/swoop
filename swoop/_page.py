@@ -123,9 +123,9 @@ def _load(page_url: str, filters: list[Any], *, client: Any, transport: Transpor
     if landed != urllib.parse.urlsplit(page_url).path:
         raise SwoopParseError(f"Google sent {landed} instead (bot check, consent page or unsupported client)")
 
-    ran = _safe_get(_json_after(_REQUEST_RE, response.text), [1])
-    if _comparable(ran) != _comparable(filters):
-        raise SwoopParseError("page ran a different search from the one requested")
+    ran = _comparable(_safe_get(_json_after(_REQUEST_RE, response.text), [1]))
+    if ran != _comparable(filters):
+        raise SwoopParseError(f"page ran a different search from the one requested: {ran}")
     data = _json_after(_DATA_RE, response.text)
     # A rejection has the gRPC code where a result has its session block.
     if not isinstance(data, list) or not data or isinstance(data[0], int):

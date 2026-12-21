@@ -812,10 +812,9 @@ def explore(
     coordinates, and Google's suggested dates), one-way or roundtrip, via the
     ``GetExploreDestinations`` RPC.
 
-    The Explore RPC returns no price — use :func:`price_explore` to price a
-    chosen destination. ``explore`` is destination *discovery* (inspiration),
-    while :func:`deals` is *bargain* discovery (cheap roundtrips, with prices);
-    they answer the same question with different selection criteria.
+    About two thirds of the destinations carry the fare from Google's map; use
+    :func:`price_explore` for a bookable price. ``explore`` picks places worth
+    a visit, while :func:`deals` picks fares that are cheaper than usual.
 
     The Explore RPC returns the full destination set; ``destinations``,
     ``exclude_destinations``, ``region``, and ``trip_length`` narrow it

@@ -121,6 +121,31 @@ class TestParse:
         assert d.origin == "JFK"
         assert d.query_cabin == "economy" and d.query_adults == 1
 
+    @pytest.mark.parametrize("name,total,priced", [("jfk", 85, 59), ("lax", 88, 58), ("sfo", 86, 59)])
+    def test_fares_from_every_chunk(self, name, total, priced):
+        from swoop._explore import _extract_inner, parse_explore_payload
+        inner = _extract_inner((FIX / f"{name}_response.txt").read_text())
+        destinations = parse_explore_payload(inner, origin=name.upper()).destinations
+        fares = [d for d in destinations if d.price is not None]
+        assert (len(destinations), len(fares)) == (total, priced)
+        assert {d.currency for d in fares} == {"USD"}
+        assert all(d.price_airport for d in fares)
+        assert {(d.currency, d.price_airport) for d in destinations if d.price is None} == {(None, None)}
+
+    def test_fare_belongs_to_its_destination(self):
+        from swoop._explore import _extract_inner, parse_explore_payload
+        inner = _extract_inner((FIX / "jfk_response.txt").read_text())
+        boston = next(d for d in parse_explore_payload(inner, origin="JFK").destinations if d.destination == "BOS")
+        assert (boston.price, boston.currency, boston.price_airport) == (157, "USD", "BOS")
+        assert (boston.departure_date, boston.return_date) == ("2026-06-11", "2026-06-17")
+
+    @pytest.mark.parametrize("fare", [None, "x", [], ["/m/1"], ["/m/1", None], ["/m/1", [[None, 9], "not base64!"]], [["/m/1"]]])
+    def test_malformed_fare_is_no_fare(self, fare):
+        from swoop._explore import parse_explore_payload
+        inner = [None, None, None, [[["/m/1", [1, 2], "Somewhere"]]], [[fare]]]
+        (dest,) = parse_explore_payload(inner, origin="JFK").destinations
+        assert (dest.price, dest.currency, dest.price_airport) == (None, None, None)
+
     def test_error_fixture_raises(self):
         # error_response.txt is Google's structured ErrorResponse envelope
         # (gRPC 13). It now surfaces as the specific SwoopUpstreamError rather
@@ -696,6 +721,25 @@ class TestExploreCLI:
         assert out.exit_code == 0
         assert '"destination": "SFO"' in out.output
         assert '"total_destinations": 1' in out.output
+
+    @pytest.mark.parametrize("output,expected", [
+        ("table", ["$157", "$344 (SAF)"]),
+        ("brief", ["$157", "$344 (SAF)"]),
+        ("csv", ["157,USD,BOS", "344,USD,SAF"]),
+        ("json", ['"price": 157', '"price_airport": "SAF"']),
+    ])
+    def test_fares_shown(self, monkeypatch, output, expected):
+        import swoop
+        from swoop.models import ExploreResult
+
+        dests = [
+            _dest(destination="BOS", price=157, currency="USD", price_airport="BOS"),
+            _dest(destination="ABQ", price=344, currency="USD", price_airport="SAF"),
+        ]
+        monkeypatch.setattr(swoop, "explore", lambda *a, **k: ExploreResult(origin="JFK", destinations=dests))
+        out = self._run(["explore", "JFK", "-o", output, "-q"])
+        assert out.exit_code == 0
+        assert all(text in out.output for text in expected), out.output
 
     def test_brief_limit(self, monkeypatch):
         import swoop

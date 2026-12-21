@@ -340,6 +340,7 @@ class TestFrozenDataclassFields:
             "place_id", "latitude", "longitude",
             "departure_date", "return_date",
             "image_url", "secondary_image_url", "drive_minutes",
+            "price", "currency", "price_airport",
             "query_cabin", "query_adults", "query_children",
             "query_infants_in_seat", "query_infants_on_lap", "query_max_stops",
         }

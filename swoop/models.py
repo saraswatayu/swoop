@@ -415,9 +415,11 @@ class PriceResult:
 class ExploreDestination:
     """A single destination suggestion from Google Flights Explore.
 
-    Explore is destination *discovery* ("where could I go?"), not pricing:
-    the RPC returns no price (see ``docs/superpowers/specs``). ``departure_date``
-    / ``return_date`` are Google's per-destination suggestions; ``return_date``
+    ``price`` is the fare on Google's Explore map for these dates, or ``None``
+    when it shows none; :func:`swoop.price_explore` finds a bookable one.
+    ``price_airport`` is where that fare lands, which can be another airport
+    near ``destination``. ``departure_date`` /
+    ``return_date`` are Google's per-destination suggestions; ``return_date``
     is ``None`` for one-way queries. ``origin`` and the ``query_*`` fields are
     denormalized so :func:`swoop.price_explore` / :meth:`to_search_kwargs` are
     self-contained, mirroring :class:`Deal`.
@@ -447,6 +449,9 @@ class ExploreDestination:
     query_infants_in_seat: int = 0
     query_infants_on_lap: int = 0
     query_max_stops: Optional[int] = None
+    price: Optional[int] = None
+    currency: Optional[str] = None
+    price_airport: Optional[str] = None
 
     def to_search_kwargs(self) -> dict:
         """Convert this destination into keyword args for :func:`swoop.search`.

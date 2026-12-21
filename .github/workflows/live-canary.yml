@@ -5,6 +5,11 @@ on:
     - cron: "0 14 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
 jobs:
   live-canary:
     runs-on: ubuntu-latest
@@ -29,3 +34,15 @@ jobs:
           name: live-canary-artifacts
           path: ${{ runner.temp }}/swoop-live-artifacts
           if-no-files-found: warn
+      - name: Open an issue after two failed weekly runs in a row
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Live canary is failing"
+          previous=$(gh run list --workflow live-canary.yml --event schedule --status completed --limit 1 --json conclusion --jq '.[0].conclusion')
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
+          if [ "$previous" = failure ] && [ "$open" = 0 ]; then
+            gh issue create --title "$title" --body "The weekly live canary failed twice in a row. Latest run: $RUN_URL"
+          fi

@@ -30,7 +30,7 @@ from ._booking import (
     _skip_wire_value,
     parse_booking_payload,
 )
-from ._currency import _currency_header
+from ._currency import LOCALE_HEADER, locale_header
 from .builders import CABIN_CLASS_MAP, CabinClass
 from .decoder import BookingOption, RawSearchResult, Itinerary, decode_result, _safe_get, raise_if_error_envelope
 from .exceptions import (
@@ -40,7 +40,6 @@ from .exceptions import (
     SwoopUpstreamError,
 )
 from .models import Passengers, TransportConfig
-from ._transport_budget import remaining_timeout, transport_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +327,7 @@ def set_country(country: Optional[str]) -> None:
     """Set the default country for all subsequent requests.
 
     Controls the Google Flights point of sale, which determines currency
-    and available fares.  Uses the ``gl=`` query parameter (ISO 3166-1
+    and available fares.  A selector keeps the country it was found with.  Uses the ``gl=`` query parameter (ISO 3166-1
     alpha-2 country code).
 
     .. note::
@@ -407,13 +406,22 @@ def _get_client(proxy: Optional[str] = None, impersonate: Optional[str] = None) 
         return _clients[key]
 
 
+def _effective_country(country: Optional[str]) -> Optional[str]:
+    """The call's country, or the one set with :func:`set_country`."""
+    return country if country is not None else _default_country
+
+
 def _apply_country(url: str, country: Optional[str]) -> str:
     """Append ``?gl=XX`` to the URL if a country is set."""
-    effective = country if country is not None else _default_country
+    effective = _effective_country(country)
     if effective:
         sep = "&" if "?" in url else "?"
         return f"{url}{sep}gl={effective.upper()}"
     return url
+
+
+# A retry with less time than this cannot finish, so waiting for it is wasted.
+_MIN_ATTEMPT_SECONDS = 1
 
 
 def _post_with_retry(
@@ -423,50 +431,43 @@ def _post_with_retry(
     headers: dict[str, str],
     *,
     transport: TransportConfig = TransportConfig(),
-    _deadline: Optional[float] = None,
 ) -> Any:
     """POST with exponential-backoff retry on HTTP 429.
+
+    ``transport.timeout`` covers every attempt and the waits between them.
 
     Lower-level helper used by both :func:`_http_post` (which manages its
     own client) and the deals fetch path (which manages its own client +
     session). Lets both share one retry implementation.
 
     Raises:
-        SwoopError: If the total HTTP timeout expires.
-        SwoopRateLimitError: If 429 persists after all retries.
+        SwoopRateLimitError: If 429 persists after all retries, or no time is
+            left for another one.
         SwoopHTTPError: If a non-200/non-429 response is received.
     """
     import random
     import time
 
     short_url = url.split("/")[-1]
-    deadline = transport_deadline(transport.timeout, _deadline)
+    deadline = time.monotonic() + transport.timeout
     # Always make at least one attempt: a negative `retries` (e.g. a stray
     # `--retries -1` from the CLI, which has no lower bound) would otherwise
     # make range() empty, fall off the end, and return None — crashing callers
     # that dereference `res.text`.
     for attempt in range(max(1, 1 + transport.retries)):
-        timeout = remaining_timeout(deadline)
-        res = client.post(url, content=body, headers=headers, timeout=timeout)
+        res = client.post(url, content=body, headers=headers, timeout=max(0, deadline - time.monotonic()))
         if res.status_code == 200:
             logger.debug("HTTP 200 from %s (%d bytes)", short_url, len(res.text))
-            remaining_timeout(deadline)
             return res
         if res.status_code == 429 and attempt < transport.retries:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise SwoopRateLimitError()
             delay = (2 ** attempt) + random.uniform(0, 1)
-            if delay >= remaining:
-                # A wait that leaves no dispatch time cannot buy another try.
+            if time.monotonic() + delay + _MIN_ATTEMPT_SECONDS > deadline:
                 raise SwoopRateLimitError()
             logger.info(
                 "HTTP 429 from %s, retrying in %.1fs (attempt %d/%d)",
                 short_url, delay, attempt + 1, transport.retries,
             )
             time.sleep(delay)
-            if time.monotonic() >= deadline:
-                raise SwoopRateLimitError()
             continue
         if res.status_code == 429:
             raise SwoopRateLimitError()
@@ -478,7 +479,6 @@ def _http_post(
     content: bytes,
     *,
     transport: TransportConfig = TransportConfig(),
-    _deadline: Optional[float] = None,
 ) -> Any:
     """POST with optional retry on 429 and timeout.
 
@@ -494,15 +494,12 @@ def _http_post(
         SwoopRateLimitError: If 429 persists after all retries.
         SwoopHTTPError: If a non-200/non-429 response is received.
     """
-    deadline = transport_deadline(transport.timeout, _deadline)
-    remaining_timeout(deadline)
     url = _apply_country(url, transport.country)
     client = _get_client(transport.proxy, transport.impersonate)
     headers = {"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}
     if transport.currency is not None:
-        country = transport.country if transport.country is not None else _default_country
-        headers["x-goog-ext-259736195-jspb"] = _currency_header(country, transport.currency)
-    return _post_with_retry(client, url, content, headers, transport=transport, _deadline=deadline)
+        headers[LOCALE_HEADER] = locale_header(_effective_country(transport.country), transport.currency)
+    return _post_with_retry(client, url, content, headers, transport=transport)
 
 
 def search_raw(

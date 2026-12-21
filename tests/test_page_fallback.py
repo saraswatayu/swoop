@@ -153,6 +153,11 @@ class TestSearchFallback:
         keys = [key(i) for i in result.other]
         assert len(keys) > 1 and keys == sorted(keys)
 
+    def test_price_insights_reach_search(self, rejected_rpc):
+        data = [*_shopping_data(), None, [3, [None, 209]]]  # the fixture stops at [3]
+        rejected_rpc(_Page(make_page_html(_filters(_oneway(), exclude_basic_economy=True), data)))
+        assert swoop.search("JFK", "LAX", DATE).price_insights.current_price == 209
+
     @pytest.mark.parametrize("currency,expected", [("jpy", ["JPY"]), (None, None)])
     def test_requested_currency_reaches_the_page(self, rejected_rpc, currency, expected):
         page = rejected_rpc(_Page(make_page_html(_filters(_oneway()), _shopping_data())))
@@ -231,6 +236,18 @@ class TestDealsFallback:
         out, back = page.info().data
         assert out.from_flight.airport == back.to_flight.airport == "JFK"
         assert not out.HasField("to_flight") and not back.HasField("from_flight")
+
+    @pytest.mark.parametrize("transport,expected", [
+        (TransportConfig(), "USD"),
+        (TransportConfig(country="GB"), "GBP"),
+        (TransportConfig(country="GB", currency="JPY"), "JPY"),
+    ])
+    def test_page_is_asked_for_the_currency_on_the_label(self, transport, expected):
+        # Without curr= Google picks the currency from the IP address.
+        page = self._client(_Page(make_page_html(self._filters("JFK"), self._data())))
+        result = _deals.fetch_deals("JFK", transport=transport, _client=page)
+        assert f"curr={expected}" in page.requested[-1]
+        assert {deal.currency for deal in result.deals} == {expected}
 
     def test_empty_page_is_not_reported_as_zero_deals(self):
         page = self._client(_Page(make_page_html(self._filters("JFK"), [None] * 4)))

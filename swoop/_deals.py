@@ -7,16 +7,17 @@ by first loading the deals page (for cookies).
 
 import json
 import logging
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any, Optional
 
-from ._currency import _COUNTRY_CURRENCY, _currency_header
+from ._currency import LOCALE_HEADER, country_currency, locale_header
 from ._regions import region_for_iata
 from .builders import CABIN_CLASS_MAP, CabinClass
 from .decoder import _safe_get, raise_if_error_envelope
 from .exceptions import SwoopParseError, SwoopUpstreamError
 from .models import Deal, DealsResult, Passengers, TransportConfig
-from .rpc import _apply_country, _encode_f_req_payload, _get_client, _post_with_retry
+from .rpc import _apply_country, _effective_country, _encode_f_req_payload, _get_client, _post_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -328,12 +329,6 @@ def _parse_deal(
 
 
 # ---------------------------------------------------------------------------
-# Currency header
-# ---------------------------------------------------------------------------
-
-
-
-# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -374,10 +369,15 @@ def fetch_deals(
     url = _apply_country(DEALS_RPC_URL, transport.country)
     body = f"f.req={_encode_f_req_payload(request)}".encode()
 
+    # Deals carry no currency code, so ask for one and label them with it.
+    country = _effective_country(transport.country)
+    currency = transport.currency or country_currency(country)
+    transport = replace(transport, currency=currency)
+
     headers = {
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
         "x-same-domain": "1",
-        "x-goog-ext-259736195-jspb": _currency_header(transport.country, transport.currency),
+        LOCALE_HEADER: locale_header(country or "US", currency),
         "referer": "https://www.google.com/travel/flights/deals",
     }
 
@@ -407,10 +407,6 @@ def fetch_deals(
     if not raw_deals:
         logger.debug("No deals found in response")
         return DealsResult(deals=[], origin=origin_label)
-
-    # Determine currency from country
-    cc = (transport.country or "US").upper()
-    currency = transport.currency or _COUNTRY_CURRENCY.get(cc, "USD")
 
     # Step 4: Parse individual deals
     deals: list[Deal] = []

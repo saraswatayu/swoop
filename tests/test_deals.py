@@ -14,7 +14,6 @@ from click.testing import CliRunner
 from swoop import Deal, DealsResult, deals
 from swoop._deals import (
     _build_deals_request,
-    _currency_header,
     _format_date,
     _parse_deal,
     _parse_streaming_response,
@@ -325,34 +324,6 @@ class TestBuildDealsPayload:
         outbound = payload[1][13][0]
         # slot 0 = [[[JFK,0],[LGA,0],[EWR,0]]]
         assert outbound[0] == [[["JFK", 0], ["LGA", 0], ["EWR", 0]]]
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: _currency_header
-# ---------------------------------------------------------------------------
-
-
-class TestCurrencyHeader:
-    def test_us(self):
-        h = _currency_header("US")
-        parsed = json.loads(h)
-        assert parsed[1] == "US"
-        assert parsed[2] == "USD"
-
-    def test_gb(self):
-        h = _currency_header("GB")
-        parsed = json.loads(h)
-        assert parsed[2] == "GBP"
-
-    def test_none_defaults_to_us(self):
-        h = _currency_header(None)
-        parsed = json.loads(h)
-        assert parsed[2] == "USD"
-
-    def test_unknown_country_defaults_to_usd(self):
-        h = _currency_header("XX")
-        parsed = json.loads(h)
-        assert parsed[2] == "USD"
 
 
 # ---------------------------------------------------------------------------

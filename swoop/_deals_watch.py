@@ -47,7 +47,8 @@ def diff_deals(prior: Iterable[Deal], current: Iterable[Deal]) -> DealsDiff:
     for fp in prior_keys & current_keys:
         before = prior_by_fp[fp]
         after = current_by_fp[fp]
-        if before.price != after.price:
+        # Prices in different currencies say nothing about movement.
+        if before.price != after.price and before.currency == after.currency:
             price_changes.append(PriceChange(prior=before, current=after))
         else:
             unchanged.append(after)

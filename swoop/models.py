@@ -1,6 +1,7 @@
 """Public result models for staged trip search and pricing."""
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -22,11 +23,9 @@ class Passengers:
 class TransportConfig:
     """HTTP transport configuration for API requests.
 
-    ``timeout`` bounds one POST operation, including setup, HTTP attempts,
-    response reads, and HTTP 429 backoff. Retries receive only remaining time.
-
-    ``country`` selects the point of sale; ``currency`` independently selects
-    the display currency (ISO 4217), when provided.
+    ``timeout`` is the budget in seconds for one request, including its retries
+    and the waits between them. ``country`` selects the point of sale;
+    ``currency`` (ISO 4217) selects the display currency without changing it.
     """
 
     timeout: int = 90
@@ -40,7 +39,7 @@ class TransportConfig:
         if self.country is not None and not isinstance(self.country, str):
             raise ValueError("country must be a string when provided")
         if self.currency is not None:
-            if not isinstance(self.currency, str) or len(self.currency) != 3 or not self.currency.isascii() or not self.currency.isalpha():
+            if not isinstance(self.currency, str) or not re.fullmatch("[A-Za-z]{3}", self.currency):
                 raise ValueError("currency must be a three-letter ISO 4217 code")
             self.currency = self.currency.upper()
 
@@ -94,8 +93,8 @@ class SearchResult:
 
     results: list[TripOption] = field(default_factory=list)
     price_range: Optional[PriceRange] = None
-    price_insights: Optional[PriceInsights] = None
     is_complete: bool = True
+    price_insights: Optional[PriceInsights] = None
 
     @property
     def currency(self) -> Optional[str]:
@@ -114,8 +113,6 @@ class SearchResult:
                 parts.append(f"price_range={lo}-?")
             else:
                 parts.append(f"price_range=?-{hi}")
-        if self.price_insights and self.price_insights.typical_price is not None:
-            parts.append(f"typical_price={self.price_insights.typical_price}")
         if not self.is_complete:
             parts.append("incomplete")
         return f"SearchResult({', '.join(parts)})"

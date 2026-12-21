@@ -60,6 +60,10 @@ class TestDiffDeals:
         assert change.delta_pct == pytest.approx(-12.5)
         assert diff.unchanged == []
 
+    def test_new_currency_is_not_a_price_change(self):
+        diff = diff_deals([_deal(price=300, currency="USD")], [_deal(price=45000, currency="JPY")])
+        assert not diff.has_changes
+
     def test_gone_deal(self):
         d = _deal()
         diff = diff_deals([d], [])

@@ -71,6 +71,7 @@ from .rpc import (
 
 import logging
 import os
+from dataclasses import replace
 from typing import Iterable, Optional
 
 from ._selection import (
@@ -109,11 +110,7 @@ def _filter_trip_options_by_flight_number(
             continue
         if itinerary_matches_flight(itinerary, carrier, number):
             filtered.append(option)
-    return SearchResult(
-        results=filtered,
-        price_range=result.price_range,
-        is_complete=result.is_complete,
-    )
+    return replace(result, results=filtered)
 
 
 def _validate_leg_search_inputs(
@@ -475,8 +472,8 @@ def price_selector(
         transport: HTTP transport configuration (default ``TransportConfig()``).
 
     Returns:
-        A :class:`PriceResult`, or ``None`` if the selected itinerary no
-        longer exists.
+        A :class:`PriceResult`, or ``None`` if the selector is damaged or the
+        selected itinerary no longer exists.
 
     Raises:
         SwoopUpstreamError: If Google rejects the request with a structured

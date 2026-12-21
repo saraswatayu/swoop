@@ -336,6 +336,8 @@ def search_cmd(
                 f"[yellow]No flights found for {origin} -> {destination} "
                 f"on {date}.[/yellow]"
             )
+        if flight_number is not None and not result.is_complete:
+            err.print("[yellow]Google sent only its short list. The flight may still be on sale.[/yellow]")
         ctx.exit(1)
 
     if has_leg:
@@ -414,7 +416,9 @@ def next_cmd(
 
     chosen = decode_trip_selector(selector)
     legs = chosen["query_legs"]
-    round_trip = len(legs) == 2
+    round_trip = [(leg["origin"], leg["destination"]) for leg in legs[1:]] == [
+        (legs[0]["destination"], legs[0]["origin"])
+    ]
     query: _SearchFormatKwargs = {
         "origin": legs[0]["origin"],
         "destination": legs[0 if round_trip else -1]["destination"],

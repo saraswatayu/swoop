@@ -64,10 +64,10 @@ class TestBuildFReqOneWay:
         # Date
         assert segments[0][6] == "2026-03-15"
 
-    @pytest.mark.parametrize("legs,every_flight", [(1, 1), (2, 1), (3, 0)])
-    def test_asks_for_every_flight_except_multi_city(self, legs, every_flight):
+    def test_asks_for_every_flight_by_default(self):
         leg = _normalize_rpc_leg("JFK", "LAX", "2026-03-15")
-        assert _build_filters_from_legs([leg] * legs)[3] == every_flight
+        assert _build_filters_from_legs([leg])[3] == 1
+        assert _build_filters_from_legs([leg], every_flight=False)[3] == 0
 
     def test_airport_nesting_is_3_level(self):
         """Verify airports use exactly 3 levels of nesting, not 4."""

@@ -1,6 +1,8 @@
 """Choosing a trip one flight at a time: search_next_leg and flights left open."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from click.testing import CliRunner
 
@@ -84,6 +86,14 @@ class TestSearchNextLeg:
         third = swoop.search_next_leg(second.results[1].selector)
         assert _numbers(third.results[0].legs) == ["1", "21", "30"]
         assert google.searches[-1][0] == ["1", "21"]
+        assert all(kwargs.get("every_flight", True) for _, kwargs in google.searches)
+
+    def test_only_the_multi_city_beam_uses_the_short_list(self, google):
+        legs = [swoop.SearchLeg(from_airport=o, to_airport=d, date=date) for o, d, date in ROUTE]
+        swoop.search_legs(legs[:2])
+        swoop.search_legs(legs)
+        lists = [kwargs["every_flight"] for _, kwargs in google.searches]
+        assert lists[0] is True and len(lists) > 3 and not any(lists[1:])
 
     def test_country_and_currency_of_the_selector_are_kept(self, google):
         selector = _selector(OUT, transport=TransportConfig(country="de", currency="EUR"))
@@ -125,6 +135,12 @@ class TestMissingFromTheShortList:
             call()
 
 
+    def test_cli_search_for_one_flight_says_why(self):
+        result = CliRunner().invoke(main, ["search", *ROUTE[0], "--flight", "DL9", "-q"])
+        assert result.exit_code == 1
+        assert "may still be on sale" in result.output
+
+
 class TestOpenFlight:
     def test_cheapest_return_is_priced(self, google, monkeypatch):
         monkeypatch.setattr(selection, "get_trip_booking_results", lambda *_a, **_kw: [])
@@ -152,6 +168,18 @@ class TestNextCommand:
         assert "1 of 2 results" in result.output
         assert "450" in result.output
         assert "swoop price --selector" in result.output
+
+    def test_open_jaw_is_not_called_a_return(self, google):
+        selector = selection.encode_trip_selector(
+            request_legs=[
+                {"origin": "JFK", "destination": "LAX", "date": "2030-01-01"},
+                {"origin": "LAX", "destination": "SFO", "date": "2030-01-08"},
+            ],
+            itineraries=[OUT], cabin="economy", include_basic_economy=False,
+        )
+        query = json.loads(CliRunner().invoke(main, ["next", selector, "-o", "json", "-q"]).stdout)["query"]
+        assert query["return_date"] is None
+        assert [(leg["origin"], leg["destination"]) for leg in query["legs"]] == [("JFK", "LAX"), ("LAX", "SFO")]
 
     @pytest.mark.parametrize("chosen,code,message", [
         ((OUT, RETURNS[0]), 2, "already names every flight"),

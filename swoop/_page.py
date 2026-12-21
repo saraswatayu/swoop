@@ -100,7 +100,7 @@ def _comparable(filters: Any) -> Any:
 def _json_after(pattern: re.Pattern[str], html: str) -> Any:
     match = pattern.search(html)
     if match is None:
-        raise SwoopParseError("page carries no flight data (bot check, consent page or new layout)")
+        raise SwoopParseError("page carries no flight data")
     try:
         return json.JSONDecoder().raw_decode(html, match.end())[0]
     except ValueError as exc:
@@ -118,6 +118,10 @@ def _load(page_url: str, filters: list[Any], *, client: Any, transport: Transpor
         raise SwoopRateLimitError()
     if response.status_code != 200:
         raise SwoopHTTPError(response.status_code)
+
+    landed = urllib.parse.urlsplit(response.url).path
+    if landed != urllib.parse.urlsplit(page_url).path:
+        raise SwoopParseError(f"Google sent {landed} instead (bot check, consent page or unsupported client)")
 
     ran = _safe_get(_json_after(_REQUEST_RE, response.text), [1])
     if _comparable(ran) != _comparable(filters):

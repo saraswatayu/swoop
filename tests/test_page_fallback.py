@@ -36,13 +36,13 @@ def _oneway(**kwargs):
 class _Page:
     """Stands in for the HTTP client and records the page URL requested."""
 
-    def __init__(self, html="", status=200, url="https://www.google.com/travel/flights/search"):
+    def __init__(self, html="", status=200, url=None):
         self.html, self.status, self.final_url, self.requested = html, status, url, []
 
     def get(self, url, **_kw):
         self.requested.append(url)
         response = FakeHTTPResponse(self.status, self.html)
-        response.url = self.final_url
+        response.url = self.final_url or url
         return response
 
     def info(self):
@@ -177,6 +177,12 @@ class TestSearchFallback:
             rpc._search_from_legs(_oneway())
         assert excinfo.value.grpc_code == 9
         assert len(page.requested) == 1  # no retry against a bot check
+
+    def test_error_names_the_page_google_sent(self, rejected_rpc):
+        rejected_rpc(_Page(url="https://www.google.com/sgsync?url=x"))
+        with pytest.raises(SwoopUpstreamError) as excinfo:
+            rpc._search_from_legs(_oneway())
+        assert "/sgsync" in str(excinfo.value.__cause__)
 
     def test_empty_page_is_not_reported_as_no_flights(self, rejected_rpc):
         data = _shopping_data()

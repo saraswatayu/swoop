@@ -6,7 +6,7 @@ import pytest
 import swoop
 import swoop._selection as selection
 from swoop import Passengers, SearchLeg, rpc
-from tests.factories import make_raw_result, make_simple_itinerary
+from tests.factories import FakeHTTPResponse, decode_f_req, encode_rpc_outer, make_raw_result, make_simple_itinerary
 
 DATE, RETURN = "2030-01-01", "2030-01-08"
 LIMITS = {"max_duration": 600, "min_layover": 45, "max_layover": 180}
@@ -51,17 +51,22 @@ class TestRequest:
         swoop.search("JFK", "LAX", DATE)
         assert searches[0][10] is None
 
-    def test_a_selector_prices_the_same_bags_and_limits(self, searches, monkeypatch):
-        booked = {}
-        monkeypatch.setattr(
-            selection, "get_trip_booking_results", lambda _token, legs, **kwargs: booked.update(kwargs, legs=legs) or []
-        )
+    def test_bookable_prices_ask_for_the_same_bags_and_limits(self, searches, monkeypatch):
+        sent = []
+
+        def post(_url, content, **_kwargs):
+            sent.append(decode_f_req(content.decode().removeprefix("f.req="))[1])
+            return FakeHTTPResponse(200, encode_rpc_outer([]))
+
+        monkeypatch.setattr(rpc, "_http_post", post)
         party = Passengers(adults=2, checked_bags=2)
         option = swoop.search("JFK", "LAX", DATE, passengers=party, **LIMITS).results[0]
         swoop.price_selector(option.selector)
+        swoop.get_booking_results(FLIGHT, passengers=party)
+
         assert searches[1] == searches[0]
-        assert booked["passengers"] == party
-        assert booked["legs"][0].items() >= LIMITS.items()
+        assert [block[10] for block in sent] == [[0, 2], [0, 2]]
+        assert _limits(sent[0][13][0]) == ([600], [None, None, 45, 180])
 
 
 class TestValidation:

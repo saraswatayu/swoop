@@ -932,6 +932,12 @@ def _explore_date_range(d) -> str:
     return dep
 
 
+def _explore_price(d) -> str:
+    """The fare, naming its airport when that is not the destination's."""
+    price = _format_price(d.price, d.currency)
+    return f"{price} ({d.price_airport})" if d.price_airport not in (None, d.destination) else price
+
+
 def format_explore_table(
     result,
     *,
@@ -945,9 +951,10 @@ def format_explore_table(
 
     table = Table(title=f"Explore from {result.origin} ({cabin})", show_lines=False)
     table.add_column("#", style="dim", width=3)
-    table.add_column("Destination", min_width=20)
+    table.add_column("Destination", min_width=14)
     table.add_column("Airport", width=7)
     table.add_column("Dates", min_width=12)
+    table.add_column("Price", justify="right")
     table.add_column("Drive", justify="right")
 
     for i, d in enumerate(dests, 1):
@@ -955,7 +962,7 @@ def format_explore_table(
         if d.destination_country:
             name += f", {d.destination_country}"
         drive = format_duration(d.drive_minutes) if d.drive_minutes is not None else "—"
-        table.add_row(str(i), name, d.destination or "—", _explore_date_range(d), drive)
+        table.add_row(str(i), name, d.destination or "—", _explore_date_range(d), _explore_price(d), drive)
 
     console.print(table)
 
@@ -989,6 +996,9 @@ def format_explore_json(
                 "longitude": d.longitude,
                 "departure_date": d.departure_date,
                 "return_date": d.return_date,
+                "price": d.price,
+                "currency": d.currency,
+                "price_airport": d.price_airport,
                 "drive_minutes": d.drive_minutes,
                 "image_url": d.image_url,
                 "secondary_image_url": d.secondary_image_url,
@@ -1012,6 +1022,7 @@ def format_explore_csv(
         "origin", "destination", "destination_name", "destination_country",
         "place_id", "latitude", "longitude",
         "departure_date", "return_date", "drive_minutes",
+        "price", "currency", "price_airport",
     ])
     for d in dests:
         writer.writerow([
@@ -1021,6 +1032,7 @@ def format_explore_csv(
             d.longitude if d.longitude is not None else "",
             _s(d.departure_date or ""), _s(d.return_date or ""),
             d.drive_minutes if d.drive_minutes is not None else "",
+            d.price if d.price is not None else "", _s(d.currency or ""), _s(d.price_airport or ""),
         ])
 
 
@@ -1035,4 +1047,4 @@ def format_explore_brief(
         dur = format_duration(d.drive_minutes) if d.drive_minutes is not None else ""
         dates = _explore_date_range(d)
         code = d.destination or "???"
-        print(f"{i:3d}  {code:4s}  {d.destination_name:<25s}  {dates:>16s}  {dur}")
+        print(f"{i:3d}  {code:4s}  {d.destination_name:<25s}  {dates:>16s}  {_explore_price(d):>12s}  {dur}")

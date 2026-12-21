@@ -409,10 +409,10 @@ class TestDealsContract:
 class TestExploreContract:
     """Canary for the GetExploreDestinations RPC (destination discovery).
 
-    Explore returns metadata only (no price), so this asserts the structural
-    contract: a non-empty destination set with names + place ids, and the
-    one-way variant carrying no return dates. Count is geographic-scope-driven
-    and variable, so we assert ``>= 1`` rather than an exact number.
+    Asserts the structural contract: a non-empty destination set with names,
+    place ids and some fares, and the one-way variant carrying no return dates.
+    Count is geographic-scope-driven and variable, so we assert ``>= 1`` rather
+    than an exact number.
     """
 
     def test_roundtrip_explore_returns_destinations(self):
@@ -426,6 +426,7 @@ class TestExploreContract:
         assert d.destination_name, "Destination should have a display name"
         assert d.place_id.startswith("/m/"), "Destination should carry a Google place id"
         assert d.origin == "JFK"
+        assert any(d.price and d.currency for d in result.destinations), "Expected some fares"
 
     def test_oneway_explore_has_no_return_dates(self):
         result = _riding_out_blips(

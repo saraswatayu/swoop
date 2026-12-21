@@ -22,7 +22,7 @@ Basic usage::
 
 from __future__ import annotations
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 from .decoder import (
     AmenityFlags,
@@ -812,10 +812,10 @@ def explore(
     coordinates, and Google's suggested dates), one-way or roundtrip, via the
     ``GetExploreDestinations`` RPC.
 
-    The Explore RPC returns no price — use :func:`price_explore` to price a
-    chosen destination. ``explore`` is destination *discovery* (inspiration),
-    while :func:`deals` is *bargain* discovery (cheap roundtrips, with prices);
-    they answer the same question with different selection criteria.
+    About two thirds of the destinations carry the fare from Google's map; use
+    :func:`price_explore` for a bookable price. ``explore`` picks places worth
+    a visit, while :func:`deals` picks fares that are cheaper than usual. Each
+    destination names its fare's currency; ``transport.currency`` has no effect.
 
     The Explore RPC returns the full destination set; ``destinations``,
     ``exclude_destinations``, ``region``, and ``trip_length`` narrow it

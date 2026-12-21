@@ -2,10 +2,8 @@
 
 Explore is destination *discovery* ("where could I go from here?"). It returns
 a list of suggested destinations with images, coordinates, and Google's own
-suggested dates — one-way or roundtrip. It does NOT return prices: a live trace
-confirmed the map's prices come from a separate client-side path, not this RPC
-(see ``docs/superpowers/specs/2026-06-02-explore-endpoint-design.md``). Use
-``swoop.price_explore`` to price a chosen destination.
+suggested dates — one-way or roundtrip — plus a fare for about two thirds of
+them. Use ``swoop.price_explore`` for a bookable price.
 
 Response row index map (verified live):
     [0]  place_id              [1]  [lat, lon]        [2]  display name
@@ -14,6 +12,12 @@ Response row index map (verified live):
     [17] drive_minutes (ground/drive time for nearby drivable destinations;
          null for fly-to destinations — NOT a flight duration)
     origin metadata: ``inner[6][0]`` = [name, [lat, lon], place_id, IATA, ...]
+
+Fares arrive in later chunks at ``inner[4][0]``, one row per place_id:
+    [0]  place_id              [1]  [[null, price], itinerary summary token]
+    [6]  [airline, airline name, stops, minutes, null, airport IATA, ...]
+Checked on four recorded responses: the token's dates equal the destination's
+in all 229 fares, but 23 land at another airport, up to 300 miles away.
 
 The origin block is ``[[[code, flag]]]``. The IATA + flag ``0`` form returns a
 region-scoped subset; a Google place_id origin + flag ``4`` returns the full
@@ -28,7 +32,7 @@ import threading
 import urllib.parse
 from typing import Any, Optional
 
-from .builders import CABIN_CLASS_MAP, CabinClass
+from .builders import CABIN_CLASS_MAP, CabinClass, ItinerarySummary
 from .decoder import _safe_get, raise_if_error_envelope
 from .exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError
 from .models import ExploreDestination, ExploreResult, Passengers, TransportConfig
@@ -93,6 +97,14 @@ def _encode_explore_f_req(payload: list[Any]) -> bytes:
     return f"f.req={_encode_f_req_payload(payload)}&".encode()
 
 
+def _rows(inner: Any, index: int) -> list[list[Any]]:
+    """The place rows at ``inner[index][0]``; anything malformed is dropped."""
+    rows = _safe_get(inner, [index, 0])
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(_safe_get(row, [0]), str)]
+
+
 def _extract_inner(text: str) -> list[Any]:
     """Unwrap the RPC framing to the inner destination payload.
 
@@ -100,7 +112,8 @@ def _extract_inner(text: str) -> list[Any]:
     (length-prefix line, ``[[...]]`` data line) pairs. Scan every candidate line
     for a ``wrb.fr`` frame, skip unparseable ones, and prefer the chunk that
     actually carries destinations — so a reordered/empty leading chunk or a
-    garbled first chunk doesn't yield empty or missing results.
+    garbled first chunk doesn't yield empty or missing results. Fares come in
+    other chunks; they are gathered into the returned one.
     """
     stripped = text[4:].lstrip() if text.startswith(")]}'") else text
     lowered = stripped.lstrip().lower()
@@ -133,8 +146,8 @@ def _extract_inner(text: str) -> list[Any]:
     # Prefer a chunk carrying a non-empty destination list; fall back to the
     # first valid frame so origin metadata still parses.
     for inner in candidates:
-        rows = _safe_get(inner, [3, 0])
-        if isinstance(rows, list) and rows:
+        if _rows(inner, 3):
+            inner[4:5] = [[[fare for chunk in candidates for fare in _rows(chunk, 4)]]]
             return inner
     if candidates:
         return candidates[0]
@@ -169,14 +182,22 @@ def _opt_int(value: Any) -> Optional[int]:
         return None
 
 
+def _parse_fare(row: Any) -> dict[str, Any]:
+    """The ``ExploreDestination`` price fields from a fare row; empty without a fare."""
+    price, token = _safe_get(row, [1, 0, 1]), _safe_get(row, [1, 1])
+    currency = ItinerarySummary.from_b64(token).currency if isinstance(token, str) else ""
+    if type(price) is not int or not currency:
+        return {}
+    return {"price": price, "currency": currency, "price_airport": _opt_str(_safe_get(row, [6, 5]))}
+
+
 def _parse_destination(
     row: list[Any], *, origin: str, cabin: str, adults: int,
     children: int = 0, infants_in_seat: int = 0, infants_on_lap: int = 0,
-    max_stops: Optional[int] = None, one_way: bool = False,
+    max_stops: Optional[int] = None, one_way: bool = False, fare: Any = None,
 ) -> Optional[ExploreDestination]:
-    place_id = _safe_get(row, [0])
     name = _safe_get(row, [2])
-    if not isinstance(place_id, str) or not isinstance(name, str):
+    if not isinstance(name, str):
         return None
     lat, lon = _float_pair(_safe_get(row, [1]))
     return ExploreDestination(
@@ -184,7 +205,7 @@ def _parse_destination(
         destination=_opt_str(_safe_get(row, [15])),
         destination_name=name,
         destination_country=_opt_str(_safe_get(row, [4])) or "",
-        place_id=place_id,
+        place_id=row[0],
         latitude=lat,
         longitude=lon,
         departure_date=_opt_str(_safe_get(row, [11])),
@@ -203,6 +224,7 @@ def _parse_destination(
         query_infants_in_seat=infants_in_seat,
         query_infants_on_lap=infants_on_lap,
         query_max_stops=max_stops,
+        **_parse_fare(fare),
     )
 
 
@@ -212,20 +234,18 @@ def parse_explore_payload(
     one_way: bool = False,
 ) -> ExploreResult:
     """Parse an Explore inner payload into public models."""
-    raw = _safe_get(inner, [3, 0])
-    destinations: list[ExploreDestination] = []
-    if isinstance(raw, list):
-        for row in raw:
-            if isinstance(row, list):
-                dest = _parse_destination(
-                    row, origin=origin, cabin=cabin,
-                    adults=passengers.adults, children=passengers.children,
-                    infants_in_seat=passengers.infants_in_seat,
-                    infants_on_lap=passengers.infants_on_lap,
-                    max_stops=max_stops, one_way=one_way,
-                )
-                if dest is not None:
-                    destinations.append(dest)
+    fares = {fare[0]: fare for fare in _rows(inner, 4)}
+    parsed = (
+        _parse_destination(
+            row, origin=origin, cabin=cabin,
+            adults=passengers.adults, children=passengers.children,
+            infants_in_seat=passengers.infants_in_seat,
+            infants_on_lap=passengers.infants_on_lap,
+            max_stops=max_stops, one_way=one_way, fare=fares.get(row[0]),
+        )
+        for row in _rows(inner, 3)
+    )
+    destinations = [dest for dest in parsed if dest is not None]
     orow = _safe_get(inner, [6, 0])
     if isinstance(orow, list):
         olat, olon = _float_pair(_safe_get(orow, [1]))

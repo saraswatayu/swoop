@@ -66,7 +66,7 @@ One commit per task/phase — not one giant commit at the end. Format: `<type>: 
 | Booking page redirects to `/sgsync` ("Verifying...") | A bot check. swoop stops there by design; do not reset cookies or forge a BotGuard signature to pass it. |
 | `price_insights` is usually `None` | Google sends `data[5]` only on the public page, so it exists only when `_page.py` served the search. |
 | Public page has null flight lists | Seen for multi-city trips and some parties with children. It is not proof of "no flights", so `_search_from_legs` re-raises the rejection. |
-| `explore()` exposes no prices | The parser drops them. `GetExploreDestinations` streams a second chunk with fares at `inner[4][0]`, keyed by place id (see `tests/fixtures/responses/explore/`). Until that is decoded, use `price_explore()` or `deals()`. |
+| Explore fares come in later chunks | `GetExploreDestinations` streams destinations first, then fares at `inner[4][0]`, keyed by place id. `_extract_inner` joins them. About a third of destinations have none, and about 10% of fares land at another airport, up to 300 miles away (`price_airport`). |
 | Explore result count = geographic scope | Not a fixed count. The IATA-origin form returns a regional subset (~24 from JFK); a Google place_id origin + flag `4` returns the full worldwide set (~85). place_id resolution is a documented future enhancement; canary asserts `>= 1`. |
 | Explore supports one-way | Unlike deals (roundtrip-only), `GetExploreDestinations` honors `trip_type=2` with a single segment — verified live. `one_way=True` → each `ExploreDestination.return_date` is `None`. |
 
@@ -86,7 +86,7 @@ swoop/
 ├── _deals_watch.py   # Persistent deals watcher — diff + JSON snapshot save/load
 ├── _currency.py      # Country default currency and the header that requests a display currency
 ├── _page.py          # Public-page source for search and deals when Google rejects the RPC
-├── _explore.py       # Explore endpoint — destination discovery (GetExploreDestinations); metadata only, no prices; caches bl/f.sid session params
+├── _explore.py       # Explore endpoint — destination discovery (GetExploreDestinations) with map fares; caches bl/f.sid session params
 ├── _explore_filter.py # Client-side filter pipeline applied to parsed ExploreDestination lists
 ├── _regions.py       # Region enum + ISO country → region table (airportsdata-backed)
 ├── _booking.py       # Booking option parsing (GetBookingResults)
@@ -136,7 +136,7 @@ swoop/
 | `_deals_watch.py` | `diff_deals()`, `watch_deals()`, atomic `save_snapshot()` / `load_snapshot()` for JSON-backed deals tracking |
 | `_currency.py` | `country_currency()`, `locale_header()` — display currency, independent of the point of sale |
 | `_page.py` | `load_after_rejection()` — turns an RPC filter block into a page URL, checks the page ran that search, returns its `ds:1` payload or re-raises the rejection |
-| `_explore.py` | Explore endpoint client — `fetch_explore()`, payload builder, nested-list parser. Metadata only (no prices); supports one-way + roundtrip; caches bl/f.sid session params with parse-failure invalidation. |
+| `_explore.py` | Explore endpoint client — `fetch_explore()`, payload builder, nested-list parser that joins each destination to its fare; supports one-way + roundtrip; caches bl/f.sid session params with parse-failure invalidation. |
 | `_explore_filter.py` | `filter_explore()` — single-pass AND-style client-side filter (`destinations`, `exclude_destinations`, `region`, `trip_length`); mirrors `_deals_filter`. |
 | `_regions.py` | `Region` enum + ISO 2-letter country → region static table; `region_for_iata()` bridges via `airportsdata` |
 | `_booking.py` | `parse_booking_payload()` — booking option extraction |

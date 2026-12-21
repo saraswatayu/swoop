@@ -232,6 +232,18 @@ class TestDealsFallback:
         assert out.from_flight.airport == back.to_flight.airport == "JFK"
         assert not out.HasField("to_flight") and not back.HasField("from_flight")
 
+    @pytest.mark.parametrize("transport,expected", [
+        (TransportConfig(), "USD"),
+        (TransportConfig(country="GB"), "GBP"),
+        (TransportConfig(country="GB", currency="JPY"), "JPY"),
+    ])
+    def test_page_is_asked_for_the_currency_on_the_label(self, transport, expected):
+        # Without curr= Google picks the currency from the IP address.
+        page = self._client(_Page(make_page_html(self._filters("JFK"), self._data())))
+        result = _deals.fetch_deals("JFK", transport=transport, _client=page)
+        assert f"curr={expected}" in page.requested[-1]
+        assert {deal.currency for deal in result.deals} == {expected}
+
     def test_empty_page_is_not_reported_as_zero_deals(self):
         page = self._client(_Page(make_page_html(self._filters("JFK"), [None] * 4)))
         with pytest.raises(SwoopUpstreamError):

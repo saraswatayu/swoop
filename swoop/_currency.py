@@ -1,7 +1,10 @@
-"""Shared Google Flights locale / display-currency header."""
+"""Display currency: the country default and the header that requests it."""
+from __future__ import annotations
 
 import json
 from typing import Optional
+
+LOCALE_HEADER = "x-goog-ext-259736195-jspb"
 
 _COUNTRY_CURRENCY: dict[str, str] = {
     "US": "USD", "GB": "GBP", "CA": "CAD", "AU": "AUD", "NZ": "NZD",
@@ -13,17 +16,18 @@ _COUNTRY_CURRENCY: dict[str, str] = {
     "PL": "PLN", "CZ": "CZK", "HU": "HUF", "RO": "RON", "SE": "SEK",
     "NO": "NOK", "DK": "DKK", "CH": "CHF", "EG": "EGP", "NG": "NGN",
     "KE": "KES", "PA": "USD",
+    **dict.fromkeys((
+        "DE", "FR", "IT", "ES", "NL", "BE", "AT", "PT", "IE", "FI", "GR",
+        "LT", "LV", "EE", "SK", "SI", "LU", "MT", "CY", "HR", "BG",
+    ), "EUR"),
 }
 
-# EUR countries
-for _cc in ("DE", "FR", "IT", "ES", "NL", "BE", "AT", "PT", "IE", "FI",
-            "GR", "LT", "LV", "EE", "SK", "SI", "LU", "MT", "CY", "HR"):
-    _COUNTRY_CURRENCY[_cc] = "EUR"
+
+def country_currency(country: Optional[str]) -> str:
+    """The currency Google shows by default for a country (USD if unknown)."""
+    return _COUNTRY_CURRENCY.get((country or "US").upper(), "USD")
 
 
-def _currency_header(country: Optional[str], currency: Optional[str] = None) -> str:
-    """Build the x-goog-ext-259736195-jspb header value."""
-    cc = country.upper() if country else (None if currency else "US")
-    curr = currency.upper() if currency else _COUNTRY_CURRENCY.get(cc or "US", "USD")
-    return json.dumps(["en", cc, curr, 1, None, [300], None, None, 7, []])
-
+def locale_header(country: Optional[str], currency: str) -> str:
+    """Value of the locale header. A null country lets Google use the IP address."""
+    return json.dumps(["en", country and country.upper(), currency, 1, None, [300], None, None, 7, []])

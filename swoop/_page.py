@@ -108,9 +108,11 @@ def _json_after(pattern: re.Pattern[str], html: str) -> Any:
 
 
 def _load(page_url: str, filters: list[Any], *, client: Any, transport: TransportConfig) -> list[Any]:
-    query = urllib.parse.urlencode({"tfs": _tfs_from_filters(filters), "hl": "en"})
+    params = {"tfs": _tfs_from_filters(filters), "hl": "en"}
+    if transport.currency:
+        params["curr"] = transport.currency
     response = client.get(
-        _apply_country(f"{page_url}?{query}", transport.country),
+        _apply_country(f"{page_url}?{urllib.parse.urlencode(params)}", transport.country),
         headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
         timeout=transport.timeout,
     )

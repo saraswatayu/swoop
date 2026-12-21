@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ._regions import Region
-from .decoder import BookingOption, Itinerary, PriceRange, _flight_summary_repr
+from .decoder import BookingOption, Itinerary, PriceInsights, PriceRange, _flight_summary_repr
 
 
 @dataclass
@@ -20,13 +20,29 @@ class Passengers:
 
 @dataclass
 class TransportConfig:
-    """HTTP transport configuration for API requests."""
+    """HTTP transport configuration for API requests.
+
+    ``timeout`` bounds one POST operation, including setup, HTTP attempts,
+    response reads, and HTTP 429 backoff. Retries receive only remaining time.
+
+    ``country`` selects the point of sale; ``currency`` independently selects
+    the display currency (ISO 4217), when provided.
+    """
 
     timeout: int = 90
     retries: int = 2
     country: Optional[str] = None
     proxy: Optional[str] = None
     impersonate: Optional[str] = None
+    currency: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.country is not None and not isinstance(self.country, str):
+            raise ValueError("country must be a string when provided")
+        if self.currency is not None:
+            if not isinstance(self.currency, str) or len(self.currency) != 3 or not self.currency.isascii() or not self.currency.isalpha():
+                raise ValueError("currency must be a three-letter ISO 4217 code")
+            self.currency = self.currency.upper()
 
 
 @dataclass
@@ -78,6 +94,7 @@ class SearchResult:
 
     results: list[TripOption] = field(default_factory=list)
     price_range: Optional[PriceRange] = None
+    price_insights: Optional[PriceInsights] = None
     is_complete: bool = True
 
     @property
@@ -97,6 +114,8 @@ class SearchResult:
                 parts.append(f"price_range={lo}-?")
             else:
                 parts.append(f"price_range=?-{hi}")
+        if self.price_insights and self.price_insights.typical_price is not None:
+            parts.append(f"typical_price={self.price_insights.typical_price}")
         if not self.is_complete:
             parts.append("incomplete")
         return f"SearchResult({', '.join(parts)})"

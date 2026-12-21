@@ -206,7 +206,10 @@ def _build_filters_from_legs(
             1 if exclude_basic_economy else None,    # [28] exclude basic economy
         ],
         sort,                                        # sort order
-        0,                                           # constant
+        # 1 = every flight, 0 = the short list Google shows before "View more
+        # flights". A multi-city search follows only the first few candidates,
+        # so it keeps the short list, which Google has already ranked.
+        1 if len(legs) <= 2 else 0,
         0,                                           # constant
         2,                                           # constant
     ]
@@ -273,6 +276,7 @@ def _search_from_legs(
             # The page leaves its lists null for trips it does not render
             # (multi-city, some parties with children), so empty proves nothing.
             raise
+        result._rejection = rejection
     if isinstance(result, RawSearchResult):
         if not retain_raw:
             result._raw = []

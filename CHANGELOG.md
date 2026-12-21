@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`SwoopTransportError`** for a request that gets no response (timeout, DNS, dropped connection). It is a `SwoopError`, with the HTTP client's own exception as its cause. Before, that exception reached you as it was, and the CLI printed a traceback.
 
+### Changed
+
+- **`search()` returns every flight for one-way trips and round trips.** Before, it asked for the short list Google shows above "View more flights": 28 of 101 flights for one JFK to LAX day. When Google rejects the call, the public page still has only the short list, and `SearchResult.is_complete` is now `False`. `check_price()` and `price_selector()` raise `SwoopUpstreamError` when a flight is missing from the short list, because it may still be on sale.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

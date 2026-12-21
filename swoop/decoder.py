@@ -382,6 +382,8 @@ class RawSearchResult:
     other: List[Itinerary] = field(default_factory=list)
     price_range: Optional[PriceRange] = None  # Price range from response
     price_insights: Optional[PriceInsights] = None  # Only on results read from the public page
+    # Why this came from the public page, which carries only Google's short list.
+    _rejection: Optional[SwoopUpstreamError] = None
 
     def __repr__(self) -> str:
         return f"RawSearchResult(best={len(self.best)}, other={len(self.other)})"

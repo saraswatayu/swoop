@@ -1506,8 +1506,8 @@ class TestEnrichedOutput:
         assert "overnight" in result.output.lower()
 
     @patch("swoop.cli.commands._run_search")
-    def test_truncation_message_actionable(self, mock_search):
-        """Truncated results show actionable guidance."""
+    def test_short_list_is_announced(self, mock_search):
+        """The beam options cannot lengthen a one-way list, so do not suggest them."""
         mock_search.return_value = SearchResult(
             results=[_make_trip_option(_make_itinerary(), index=1)],
             is_complete=False,
@@ -1517,8 +1517,8 @@ class TestEnrichedOutput:
             "search", "JFK", "LAX", _FUTURE, "-q",
         ])
         assert result.exit_code == 0
-        assert "--max-results" in result.output
-        assert "--time-budget" in result.output
+        assert "short list" in result.output
+        assert "--max-results" not in result.output
 
 
 # ---------------------------------------------------------------------------

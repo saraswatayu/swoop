@@ -229,7 +229,7 @@ class TestFrozenDataclassFields:
         assert sr_with.currency == "USD"
 
     def test_raw_search_result_fields(self):
-        expected = {"_raw", "best", "other", "price_range", "price_insights"}
+        expected = {"_raw", "_rejection", "best", "other", "price_range", "price_insights"}
         assert self._field_names(RawSearchResult) == expected
 
     def test_booking_option_fields(self):

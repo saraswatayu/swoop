@@ -334,7 +334,7 @@ def search_trip_options(
             ],
             price_range=first_pass.price_range,
             price_insights=first_pass.price_insights,
-            is_complete=True,
+            is_complete=first_pass._rejection is None,
         )
 
     started_at = time.monotonic()

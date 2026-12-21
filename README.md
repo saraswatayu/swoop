@@ -10,7 +10,7 @@ Search Google Flights programmatically. Real prices, typed results, no API key.
 ```python
 from swoop import search
 
-results = search("JFK", "LAX", "2026-06-15")
+results = search("JFK", "LAX", "2027-06-15")
 for option in results.results[:3]:
     print(f"${option.price} — {', '.join(option.legs[0].itinerary.airline_names)}")
 ```
@@ -38,30 +38,30 @@ pip install swoop-flights[cli]
 ## CLI
 
 <p align="center">
-  <img src="docs/screenshot.svg" alt="swoop search JFK LAX 2026-06-15" width="750">
+  <img src="docs/screenshot.svg" alt="swoop search JFK LAX 2027-06-15" width="750">
 </p>
 
 ```bash
 # Search flights
-swoop search JFK LAX 2026-06-15
+swoop search JFK LAX 2027-06-15
 
 # Nonstop, sorted by price
-swoop search JFK LAX 2026-06-15 --nonstop --sort cheapest
+swoop search JFK LAX 2027-06-15 --nonstop --sort cheapest
 
 # Roundtrip, business class
-swoop search JFK LAX 2026-06-15 -r 2026-06-22 --cabin business
+swoop search JFK LAX 2027-06-15 -r 2027-06-22 --cabin business
 
 # Official multi-city search
-swoop search --leg JFK LAX 2026-06-15 --leg LAX SFO 2026-06-18 --leg SFO SEA 2026-06-21
+swoop search --leg JFK LAX 2027-06-15 --leg LAX SFO 2027-06-18 --leg SFO SEA 2027-06-21
 
 # Bookable fare for a known flight
-swoop price JFK LAX --depart 2026-06-15 DL2300
+swoop price JFK LAX --depart 2027-06-15 DL2300
 
 # Show copy/paste price commands for displayed rows
-swoop search JFK LAX 2026-06-15 --show-price-commands
+swoop search JFK LAX 2027-06-15 --show-price-commands
 
 # Script-stable pricing via selector
-SELECTOR=$(swoop search JFK LAX 2026-06-15 -o json -q | jq -r '.results[0].selector')
+SELECTOR=$(swoop search JFK LAX 2027-06-15 -o json -q | jq -r '.results[0].selector')
 swoop price --selector "$SELECTOR"
 ```
 
@@ -70,25 +70,25 @@ swoop price --selector "$SELECTOR"
 
 ```bash
 # Roundtrip shorthand pricing
-swoop price JFK LAX --depart 2026-06-15 DL2300 --return 2026-06-22 DL2301
+swoop price JFK LAX --depart 2027-06-15 DL2300 --return 2027-06-22 DL2301
 
 # Explicit leg pricing (supports 3+ legs)
-swoop price --leg JFK LAX 2026-06-15 DL2300 --leg LAX SFO 2026-06-18 UA544 --leg SFO SEA 2026-06-21 AS331
+swoop price --leg JFK LAX 2027-06-15 DL2300 --leg LAX SFO 2027-06-18 UA544 --leg SFO SEA 2027-06-21 AS331
 
 # CSV for spreadsheets
-swoop search JFK LAX 2026-06-15 -o csv -q > flights.csv
+swoop search JFK LAX 2027-06-15 -o csv -q > flights.csv
 
 # Price CSV (one row per booking option, with seller and booking_url)
-swoop price JFK LAX --depart 2026-06-15 DL2300 -o csv -q > fares.csv
+swoop price JFK LAX --depart 2027-06-15 DL2300 -o csv -q > fares.csv
 
 # Search JSON for piping
-swoop search JFK LAX 2026-06-15 -o json -q | jq '.results[0] | {selector, price, legs}'
+swoop search JFK LAX 2027-06-15 -o json -q | jq '.results[0] | {selector, price, legs}'
 
 # Filter by airline and time window
-swoop search JFK LAX 2026-06-15 -a DL -a UA --depart-after 8 --depart-before 14
+swoop search JFK LAX 2027-06-15 -a DL -a UA --depart-after 8 --depart-before 14
 
 # Surface RPC debug logging on stderr (URLs, response sizes, retries)
-swoop search JFK LAX 2026-06-15 --verbose
+swoop search JFK LAX 2027-06-15 --verbose
 
 # Discover deals from an airport
 swoop deals JFK
@@ -101,7 +101,7 @@ swoop deals JFK,LGA,EWR --per-origin
 
 # Europe-only summer deals, 5-10 day trips, under $700, 40%+ off
 swoop deals JFK --region europe \
-    --depart-window 2026-06-01,2026-08-31 \
+    --depart-window 2027-06-01,2027-08-31 \
     --trip-length 5-10 --max-price 700 --min-discount 40
 
 # Delta-only deals
@@ -137,7 +137,7 @@ After reloading your shell, `swoop <TAB>`, `swoop search --<TAB>`, and `-o <TAB>
 ```python
 from swoop import search
 
-results = search("SFO", "JFK", "2026-06-15")
+results = search("SFO", "JFK", "2027-06-15")
 
 for option in results.results[:3]:
     print(f"${option.price}")
@@ -164,13 +164,13 @@ Each price-check call costs ~2 RPCs (one search, one booking lookup) — includi
 ```python
 from swoop import check_price
 
-result = check_price("DL2300", origin="JFK", destination="LAX", date="2026-06-15")
+result = check_price("DL2300", origin="JFK", destination="LAX", date="2027-06-15")
 if result:
     print(f"${result.price}")
 
 result = check_price(
-    "DL2300", origin="JFK", destination="LAX", date="2026-06-15",
-    return_flight_number="DL2301", return_date="2026-06-22",
+    "DL2300", origin="JFK", destination="LAX", date="2027-06-15",
+    return_flight_number="DL2301", return_date="2027-06-22",
 )
 if result:
     print(f"${result.price} roundtrip — {result.fare_brand}")
@@ -183,7 +183,7 @@ if result:
 ```python
 from swoop import price_selector, search
 
-results = search("JFK", "LAX", "2026-06-15")
+results = search("JFK", "LAX", "2027-06-15")
 option = results.results[0]
 
 price = price_selector(option.selector)
@@ -198,9 +198,9 @@ from swoop import SearchLeg, SelectedLeg, price_legs, search_legs
 
 # Search with explicit legs (official entrypoint for multi-city)
 results = search_legs([
-    SearchLeg(date="2026-06-15", from_airport="JFK", to_airport="LAX"),
-    SearchLeg(date="2026-06-18", from_airport="LAX", to_airport="SFO"),
-    SearchLeg(date="2026-06-21", from_airport="SFO", to_airport="SEA"),
+    SearchLeg(date="2027-06-15", from_airport="JFK", to_airport="LAX"),
+    SearchLeg(date="2027-06-18", from_airport="LAX", to_airport="SFO"),
+    SearchLeg(date="2027-06-21", from_airport="SFO", to_airport="SEA"),
 ])
 
 for option in results.results:
@@ -210,16 +210,16 @@ for option in results.results:
 
 # Price with explicit legs
 result = price_legs([
-    SelectedLeg(flight_number="DL2300", origin="JFK", destination="LAX", date="2026-06-15"),
-    SelectedLeg(flight_number="UA544", origin="LAX", destination="SFO", date="2026-06-18"),
-    SelectedLeg(flight_number="AS331", origin="SFO", destination="SEA", date="2026-06-21"),
+    SelectedLeg(flight_number="DL2300", origin="JFK", destination="LAX", date="2027-06-15"),
+    SelectedLeg(flight_number="UA544", origin="LAX", destination="SFO", date="2027-06-18"),
+    SelectedLeg(flight_number="AS331", origin="SFO", destination="SEA", date="2027-06-21"),
 ])
 ```
 
 ### Roundtrip Search
 
 ```python
-results = search("SFO", "JFK", "2026-06-15", return_date="2026-06-22")
+results = search("SFO", "JFK", "2027-06-15", return_date="2027-06-22")
 for option in results.results:
     print(option.price)  # roundtrip total
 ```
@@ -230,7 +230,7 @@ for option in results.results:
 from swoop import search, SORT_CHEAPEST
 
 results = search(
-    "LAX", "NRT", "2026-06-15",
+    "LAX", "NRT", "2027-06-15",
     cabin="business",       # economy, premium-economy, business, first
     max_stops=0,            # nonstop only
     sort=SORT_CHEAPEST,     # cheapest first
@@ -240,12 +240,35 @@ results = search(
 )
 ```
 
+### Country and Currency
+
+```python
+from swoop import search, TransportConfig
+
+# Fares as sold in Britain, shown in Japanese yen.
+results = search("JFK", "LAX", "2027-06-15", transport=TransportConfig(country="GB", currency="JPY"))
+```
+
+Without `currency`, Google uses the country's own. A selector remembers both settings, so `price_selector()` prices the trip the same way. On the command line, use `--country GB --currency JPY`.
+
+### Price Insights
+
+```python
+insights = search("JFK", "LAX", "2027-06-15").price_insights
+if insights:
+    print(f"${insights.current_price} now; typical is ${insights.typical_low}-{insights.typical_high}")
+    for day in insights.history:  # one point a day for about 60 days
+        print(day.timestamp_ms, day.price)
+```
+
+Google sends these only on its public page. swoop reads that page when Google rejects the normal request, so expect `None` on many searches.
+
 ### Booking Details (Fare Options)
 
 ```python
 from swoop import search, get_booking_results
 
-results = search("JFK", "LAX", "2026-06-15")
+results = search("JFK", "LAX", "2027-06-15")
 option = results.results[0]
 itinerary = option.legs[0].itinerary
 
@@ -292,7 +315,7 @@ result = deals(
     max_price=700,
     trip_length=(5, 10),
     min_discount_pct=40,
-    depart_window=("2026-06-01", "2026-08-31"),
+    depart_window=("2027-06-01", "2027-08-31"),
 )
 
 # Multi-origin (NYC). Default: one RPC call. per_origin=True parallelizes
@@ -339,13 +362,7 @@ shows up as a `PriceChange` rather than a new+gone pair.
 </details>
 
 > [!TIP]
-> Google rate-limits aggressively. All RPC functions default to `retries=2` with exponential backoff and jitter. Increase to `retries=3` for extra resilience within the configured timeout.
-
-`TransportConfig.timeout` is one budget for a POST operation, including client
-setup, response reading, and retry waits. Each retry gets only the remaining
-time. If its required delay leaves no dispatch time, Swoop returns HTTP 429
-immediately. Expired work dispatches no new request, and late successful
-responses raise `SwoopError`. Existing provider exceptions remain unchanged.
+> Google rate-limits aggressively. Every call retries an HTTP 429 twice, with exponential backoff and jitter. `TransportConfig(timeout=90, retries=2)` sets the limits; `timeout` covers one request with all its retries and waits, so raise both together.
 
 ### Destination Discovery (explore)
 
@@ -391,6 +408,8 @@ Real-world patterns are in [`examples/`](examples/):
 
 - [`examples/price_drop_watcher.py`](examples/price_drop_watcher.py) — Watch a known flight for price drops on a schedule (the pattern Perch uses to save users ~$247/trip).
 - [`examples/multi_city_finder.py`](examples/multi_city_finder.py) — Multi-city / open-jaw search with beam-search tuning knobs.
+- [`examples/deals_watcher.py`](examples/deals_watcher.py) — Watch deals from an airport and print what is new or has changed price.
+- [`examples/booking_options.py`](examples/booking_options.py) — List every place that sells an itinerary, and the cheapest one.
 
 ## How It Works
 
@@ -431,19 +450,16 @@ Search Google Flights and return a `SearchResult`.
 | `date` | `str` | required | Departure date (`YYYY-MM-DD`) |
 | `return_date` | `str \| None` | `None` | Return date for roundtrip |
 | `cabin` | `str` | `"economy"` | `economy`, `premium-economy`, `business`, `first` |
-| `adults` | `int` | `1` | Number of adults |
-| `children` | `int` | `0` | Number of children (2–11) |
-| `infants_in_seat` | `int` | `0` | Number of infants in seat |
-| `infants_on_lap` | `int` | `0` | Number of infants on lap |
+| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0)` |
 | `max_stops` | `int \| None` | `None` | `None`=any, `0`=nonstop, `1`=1 stop, `2`=2 stops |
 | `sort` | `int` | `SORT_DEPARTURE_TIME` | Sort order constant |
 | `airlines` | `list[str] \| None` | `None` | Filter by airline codes |
 | `flight_number` | `str \| None` | `None` | Filter to a specific flight number; carrier is also added to the first-leg airline filter |
 | `include_basic_economy` | `bool` | `False` | Include basic economy fares (excluded by default so prices reflect Main Cabin) |
-| `timeout` | `float` | `90` | Total POST timeout in seconds, including retry waits |
-| `retries` | `int` | `2` | Retries on HTTP 429 with exponential backoff + jitter |
-| `country` | `str \| None` | `None` | Two-letter country code for point of sale (e.g. `"GB"`). Controls currency and available fares |
-| `proxy` | `str \| None` | `None` | Proxy URL for routing requests |
+| `earliest_departure`, `latest_departure` | `int \| None` | `None` | Departure hours: `0`–`23` and `1`–`24` |
+| `earliest_arrival`, `latest_arrival` | `int \| None` | `None` | Arrival hours: `0`–`23` and `1`–`24` |
+| `return_earliest_departure`, `return_latest_departure` | `int \| None` | `None` | Departure hours for the return flight |
+| `transport` | `TransportConfig` | `TransportConfig()` | `TransportConfig(timeout=90, retries=2, country=None, currency=None, proxy=None, impersonate=None)` |
 | `max_results` | `int \| None` | `None` | Max trip combinations for beam search (multi-leg only) |
 | `beam_width` | `int \| None` | `None` | Candidate prefixes per stage (multi-leg only) |
 | `time_budget` | `int \| None` | `None` | Seconds before beam search stops exploring (multi-leg only) |
@@ -479,15 +495,10 @@ Look up the current bookable fare for a specific flight. Optimized for the "what
 | `return_flight_number` | `str \| None` | `None` | Return flight number for roundtrip |
 | `return_date` | `str \| None` | `None` | Return date for roundtrip |
 | `cabin` | `str` | `"economy"` | Cabin class |
-| `adults` | `int` | `1` | Number of adults |
-| `children` | `int` | `0` | Number of children (2–11) |
-| `infants_in_seat` | `int` | `0` | Number of infants in seat |
-| `infants_on_lap` | `int` | `0` | Number of infants on lap |
+| `passengers` | `Passengers` | `Passengers()` | `Passengers(adults=1, children=0, infants_in_seat=0, infants_on_lap=0)` |
+| `max_stops` | `int \| None` | `None` | `None`=any, `0`=nonstop, `1`=1 stop, `2`=2 stops |
 | `include_basic_economy` | `bool` | `False` | Include basic economy fares |
-| `timeout` | `float` | `90` | Total POST timeout in seconds, including retry waits |
-| `retries` | `int` | `2` | Retries on HTTP 429 |
-| `country` | `str \| None` | `None` | Two-letter country code for point of sale |
-| `proxy` | `str \| None` | `None` | Proxy URL for routing requests |
+| `transport` | `TransportConfig` | `TransportConfig()` | `TransportConfig(timeout=90, retries=2, country=None, currency=None, proxy=None, impersonate=None)` |
 
 Returns `PriceResult | None`. `PriceResult` has `price`, `currency`, `fare_brand`, `is_basic_economy`, `is_estimate`, `booking_options`, `itinerary`, `resolved_legs`, `rpc_calls`.
 
@@ -509,10 +520,11 @@ Set the default proxy URL for all subsequent requests. Pass `None` to clear.
 - **`ResolvedLeg`** — `flight_summary: str`, `origin: str`, `destination: str`, `date: str`, `itinerary: Itinerary | None`, `selection: str`
 - **`SelectedLeg`** — `flight_number: str`, `origin: str`, `destination: str`, `date: str`
 - **`SearchLeg`** — `date: str`, `from_airport: str`, `to_airport: str`, `max_stops: int | None`, `airlines: list[str] | None`
-- **`SearchResult`** — `results: list[TripOption]`, `price_range: PriceRange | None`, `is_complete: bool`, `currency: str | None`
+- **`SearchResult`** — `results: list[TripOption]`, `price_range: PriceRange | None`, `price_insights: PriceInsights | None`, `is_complete: bool`, `currency: str | None`
 - **`TripOption`** — `selector: str`, `price: int | None`, `currency: str | None`, `legs: list[TripLeg]`
 - **`TripLeg`** — `origin: str`, `destination: str`, `date: str`, `itinerary: Itinerary | None`
-- **`RawSearchResult`** — low-level `best: list[Itinerary]`, `other: list[Itinerary]`, `price_range: PriceRange | None`
+- **`RawSearchResult`** — low-level `best: list[Itinerary]`, `other: list[Itinerary]`, `price_range: PriceRange | None`, `price_insights: PriceInsights | None`
+- **`PriceInsights`** — `price_level: int | None`, `current_price`, `typical_price`, `typical_low`, `typical_high`, `destination_city: str | None`, `history: list[PriceInsightPoint]`
 - **`Itinerary`** — Full itinerary with `price`, `flights`, `layovers`, `travel_time`, `booking_token`, `carbon_emissions`
 - **`Segment`** — Segment details: `airline`, `flight_number`, `aircraft`, `legroom`, `co2_grams`, `amenities`
 - **`Layover`** — Stop info: `minutes`, airports, `is_overnight`
@@ -554,20 +566,3 @@ Testing notes:
 ## License
 
 MIT
-
-Display currency can be chosen independently of the point of sale:
-
-```python
-import swoop
-
-# British point of sale, prices displayed in Japanese yen.
-transport = swoop.TransportConfig(country="GB", currency="JPY")
-results = swoop.search("JFK", "LAX", "2026-12-03", transport=transport)
-```
-
-`currency` is an optional three-letter ISO 4217 code. Omitting it preserves
-Google's default currency. Shopping and booking requests use the same locale
-header; selectors retain the requested country and currency for later pricing.
-Passing an explicit country or currency to `price_selector(..., transport=...)`
-overrides that saved value. The CLI accepts `--country GB --currency JPY` on
-`search`, `price`, `deals`, and `explore`.

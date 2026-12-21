@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`TransportConfig.currency`** and `--currency` choose the display currency without changing the country of sale. Selectors remember the country and currency they were found with.
+- **`SearchResult.price_insights`** and `RawSearchResult.price_insights`: Google's price level, the typical price band and about 60 days of fares, as the new `PriceInsights` and `PriceInsightPoint`. Google sends them only on its public page, so they are `None` when the RPC answers.
+
+### Changed
+
+- **`TransportConfig.timeout` now covers one request with all its retries and waits.** Before, every retry got the full timeout again. When no time is left for a retry, `SwoopRateLimitError` is raised at once.
+- `deals()` now follows `set_country()` when it picks a currency.
+
 ### Fixed
 
-- The validation extra on Python 3.10 selects airportsdata 2026.6.24, its last
-  compatible release, instead of the older 20260315 release that sorts higher
-  because of the version-format change. Python 3.11+ retains the existing range.
+- `deals()` served from the public page outside the US could label another currency as US dollars. It now asks the page for the currency on the label.
+- A damaged selector now fails before it sends a request.
+- Python 3.10 installs airportsdata 2026.6.24, its last compatible release. The older 20260315 sorted higher and was picked before.
 
 ## [0.7.1] - 2026-12-21
 

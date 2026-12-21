@@ -50,7 +50,7 @@ swoop/
 ├── models.py         # Public trip-level dataclasses (SearchResult, TripOption, TripLeg, PriceResult, ...)
 ├── rpc.py            # HTTP/RPC client, search_raw(), get_booking_results()
 ├── _selection.py     # Staged multi-leg expansion, selector encode/decode, selector-based trip pricing
-├── builders.py       # Protobuf payload builders (TFSData, SearchLeg)
+├── builders.py       # SearchLeg, cabin numbers, ItinerarySummary price token
 ├── decoder.py        # Response decoder, low-level dataclass definitions
 ├── _booking.py       # Booking option parsing (GetBookingResults)
 ├── _validate.py      # Input validation

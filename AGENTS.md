@@ -80,7 +80,7 @@ swoop/
 ├── models.py         # Public trip-level + deals + explore models (SearchResult, TripOption, TripLeg, PriceResult, Deal, DealsResult, DealsDiff, PriceChange, ExploreDestination, ExploreResult)
 ├── rpc.py            # HTTP client — builds requests, calls Google Flights RPC, shared _post_with_retry
 ├── _selection.py     # Staged trip search, selector encoding, selector-based trip pricing helpers
-├── builders.py       # Protobuf request builders (filters, segments, SearchLeg)
+├── builders.py       # SearchLeg, cabin numbers, ItinerarySummary price token
 ├── decoder.py        # Response decoder — nested lists → dataclasses
 ├── _deals.py         # Deals endpoint — session, payload, streaming response parser
 ├── _deals_filter.py  # Client-side filter pipeline applied to parsed Deal lists
@@ -95,7 +95,7 @@ swoop/
 ├── exceptions.py     # Custom exceptions
 ├── flights.proto     # Protobuf schema (ItinerarySummary)
 ├── flights_pb2.py    # Generated protobuf code (excluded from pyright)
-├── flights_pb2.pyi   # Hand-written type stub for flights_pb2 (covers what builders.py touches)
+├── flights_pb2.pyi   # Hand-written type stub for flights_pb2 (covers what builders.py and _page.py touch)
 └── cli/
     ├── __init__.py   # Click group, main() entry point
     ├── commands.py   # search_cmd, next_cmd, price_cmd, deals_cmd, explore_cmd definitions
@@ -132,7 +132,7 @@ swoop/
 | `models.py` | Public trip-level + deals dataclasses: `SearchResult`, `TripOption`, `TripLeg`, `PriceResult`, `Deal`, `DealsResult`, `DealsDiff`, `PriceChange`, etc. |
 | `_selection.py` | Staged multi-leg expansion, selector encode/decode, selector-based trip pricing |
 | `rpc.py` | RPC client, HTTP transport, request building, shared `_post_with_retry` |
-| `builders.py` | Protobuf filter/segment builders |
+| `builders.py` | `SearchLeg`, cabin numbers, `ItinerarySummary` price token |
 | `decoder.py` | Response decoding and low-level `RawSearchResult` / itinerary dataclasses |
 | `_deals.py` | Deals endpoint client — session, payload builder, streaming response parser. Payload slot indexing mirrors `rpc._build_request`. |
 | `_deals_filter.py` | `filter_deals()` — single-pass AND-style client-side filter (`depart_window`, `trip_length`, `destinations`, `region`, `max_price`, `min_discount_pct`) |

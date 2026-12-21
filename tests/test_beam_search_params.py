@@ -120,8 +120,8 @@ class TestSearchTripOptionsBeamParams:
 class TestCLIBeamSearchFlags:
     """CLI flags --max-results, --beam-width, --time-budget are accepted."""
 
-    @patch("swoop.cli.commands._run_search")
-    def test_flags_passed_to_run_search(self, mock_search):
+    @patch("swoop.search")
+    def test_flags_passed_to_search(self, mock_search):
         from swoop import SearchResult
         mock_search.return_value = SearchResult(results=[])
         runner = CliRunner()
@@ -138,8 +138,8 @@ class TestCLIBeamSearchFlags:
         assert kwargs["beam_width"] == 3
         assert kwargs["time_budget"] == 30
 
-    @patch("swoop.cli.commands._run_search_legs")
-    def test_flags_passed_to_run_search_legs(self, mock_search_legs):
+    @patch("swoop.search_legs")
+    def test_flags_passed_to_search_legs(self, mock_search_legs):
         from swoop import SearchResult
         mock_search_legs.return_value = SearchResult(results=[])
         runner = CliRunner()

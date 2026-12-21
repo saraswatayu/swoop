@@ -5,151 +5,55 @@ from unittest.mock import patch
 from click.testing import CliRunner
 
 import swoop
-from swoop import PriceResult
+from swoop import Passengers, PriceResult, SearchLeg, SearchResult, TransportConfig
 from swoop.cli import main
 from swoop.cli import commands
 
 
 class TestSearchCommandBranches:
-    def test_run_search_maps_cli_filters_to_swoop_search(self, monkeypatch):
-        captured = {}
-        sentinel = object()
-
-        def fake_search(origin, destination, date, **kwargs):
-            captured["origin"] = origin
-            captured["destination"] = destination
-            captured["date"] = date
-            captured["kwargs"] = kwargs
-            return sentinel
-
-        monkeypatch.setattr(swoop, "search", fake_search)
-
-        result = commands._run_search(
-            "JFK",
-            "LAX",
-            "2026-06-15",
-            return_date="2026-06-22",
-            cabin="business",
-            passengers=2,
-            children=0,
-            infants_in_seat=0,
-            infants_on_lap=0,
-            sort="duration",
-            nonstop=True,
-            max_stops=2,
-            airline=("DL", "AF"),
-            flight_number="DL10",
-            include_basic=True,
-            depart_after=8,
-            depart_before=12,
-            arrive_after=10,
-            arrive_before=16,
-            return_depart_after=9,
-            return_depart_before=18,
-            timeout=45,
-            retries=4,
-            country=None,
-            proxy=None,
-            max_results=None,
-            beam_width=None,
-            time_budget=None,
+    @patch("swoop.search", return_value=SearchResult())
+    def test_every_option_reaches_search(self, search):
+        CliRunner().invoke(main, [
+            "search", "JFK", "LAX", "2030-06-15", "-r", "2030-06-22", "-c", "business", "-s", "duration",
+            "-p", "2", "--children", "1", "--infants-in-seat", "1", "--infants-on-lap", "1",
+            "--carry-on", "2", "--checked-bags", "3",
+            "--nonstop", "--max-stops", "2", "-a", "DL", "-a", "AF", "--flight", "DL10", "--include-basic",
+            "--depart-after", "8", "--depart-before", "12", "--arrive-after", "10", "--arrive-before", "16",
+            "--return-depart-after", "9", "--return-depart-before", "18",
+            "--max-duration", "600", "--min-layover", "45", "--max-layover", "180",
+            "--max-results", "5", "--beam-width", "6", "--time-budget", "7",
+            "--timeout", "45", "--retries", "4", "--country", "GB", "--currency", "EUR", "--proxy", "http://p",
+        ], catch_exceptions=False)
+        search.assert_called_once_with(
+            "JFK", "LAX", "2030-06-15", return_date="2030-06-22", cabin="business", sort=swoop.SORT_DURATION,
+            passengers=Passengers(
+                adults=2, children=1, infants_in_seat=1, infants_on_lap=1, carry_on_bags=2, checked_bags=3
+            ),
+            max_stops=0, airlines=["DL", "AF"], flight_number="DL10", include_basic_economy=True,
+            earliest_departure=8, latest_departure=12, earliest_arrival=10, latest_arrival=16,
+            return_earliest_departure=9, return_latest_departure=18,
+            max_duration=600, min_layover=45, max_layover=180,
+            max_results=5, beam_width=6, time_budget=7,
+            transport=TransportConfig(timeout=45, retries=4, country="GB", currency="EUR", proxy="http://p"),
         )
 
-        assert result is sentinel
-        assert captured["origin"] == "JFK"
-        assert captured["destination"] == "LAX"
-        assert captured["date"] == "2026-06-15"
-        assert captured["kwargs"]["return_date"] == "2026-06-22"
-        assert captured["kwargs"]["cabin"] == "business"
-        pax = captured["kwargs"]["passengers"]
-        assert pax.adults == 2
-        assert pax.children == 0
-        assert pax.infants_in_seat == 0
-        assert pax.infants_on_lap == 0
-        assert captured["kwargs"]["sort"] == commands.SORT_MAP["duration"]
-        assert captured["kwargs"]["max_stops"] == 0
-        assert captured["kwargs"]["airlines"] == ["DL", "AF"]
-        assert captured["kwargs"]["flight_number"] == "DL10"
-        assert captured["kwargs"]["include_basic_economy"] is True
-        assert captured["kwargs"]["earliest_departure"] == 8
-        assert captured["kwargs"]["latest_departure"] == 12
-        assert captured["kwargs"]["earliest_arrival"] == 10
-        assert captured["kwargs"]["latest_arrival"] == 16
-        assert captured["kwargs"]["return_earliest_departure"] == 9
-        assert captured["kwargs"]["return_latest_departure"] == 18
-        transport = captured["kwargs"]["transport"]
-        assert transport.timeout == 45
-        assert transport.retries == 4
-        assert transport.country is None
-        assert transport.proxy is None
-        assert captured["kwargs"]["max_results"] is None
-        assert captured["kwargs"]["beam_width"] is None
-        assert captured["kwargs"]["time_budget"] is None
-
-    def test_run_search_legs_builds_search_leg_objects(self, monkeypatch):
-        captured = {}
-        sentinel = object()
-
-        def fake_search_legs(search_legs, **kwargs):
-            captured["search_legs"] = search_legs
-            captured["kwargs"] = kwargs
-            return sentinel
-
-        monkeypatch.setattr(swoop, "search_legs", fake_search_legs)
-
-        result = commands._run_search_legs(
+    @patch("swoop.search_legs", return_value=SearchResult())
+    def test_filters_apply_to_every_leg(self, search_legs):
+        CliRunner().invoke(main, [
+            "search", "--leg", "JFK", "LAX", "2030-06-15", "--leg", "LAX", "SFO", "2030-06-18",
+            "-s", "cheapest", "-p", "3", "--checked-bags", "1", "--max-stops", "1", "-a", "DL",
+            "--max-duration", "600", "--min-layover", "45", "--max-layover", "180",
+        ], catch_exceptions=False)
+        filters = dict(max_stops=1, airlines=["DL"], max_duration=600, min_layover=45, max_layover=180)
+        search_legs.assert_called_once_with(
             [
-                ("JFK", "LAX", "2026-06-15"),
-                ("LAX", "SFO", "2026-06-18"),
+                SearchLeg(from_airport="JFK", to_airport="LAX", date="2030-06-15", **filters),
+                SearchLeg(from_airport="LAX", to_airport="SFO", date="2030-06-18", **filters),
             ],
-            cabin="economy",
-            passengers=3,
-            children=0,
-            infants_in_seat=0,
-            infants_on_lap=0,
-            sort="cheapest",
-            nonstop=False,
-            max_stops=1,
-            airline=("DL",),
-            include_basic=False,
-            timeout=30,
-            retries=5,
-            country=None,
-            proxy=None,
-            max_results=None,
-            beam_width=None,
-            time_budget=None,
+            cabin="economy", passengers=Passengers(adults=3, checked_bags=1), sort=swoop.SORT_CHEAPEST,
+            include_basic_economy=False, transport=TransportConfig(),
+            max_results=None, beam_width=None, time_budget=None,
         )
-
-        assert result is sentinel
-        assert len(captured["search_legs"]) == 2
-        first_leg, second_leg = captured["search_legs"]
-        assert first_leg.date == "2026-06-15"
-        assert first_leg.from_airport == "JFK"
-        assert first_leg.to_airport == "LAX"
-        assert first_leg.max_stops == 1
-        assert first_leg.airlines == ["DL"]
-        assert second_leg.date == "2026-06-18"
-        assert second_leg.from_airport == "LAX"
-        assert second_leg.to_airport == "SFO"
-        assert second_leg.max_stops == 1
-        assert second_leg.airlines == ["DL"]
-        assert captured["kwargs"]["cabin"] == "economy"
-        pax = captured["kwargs"]["passengers"]
-        assert pax.adults == 3
-        assert pax.children == 0
-        assert pax.infants_in_seat == 0
-        assert pax.infants_on_lap == 0
-        assert captured["kwargs"]["sort"] == commands.SORT_MAP["cheapest"]
-        assert captured["kwargs"]["include_basic_economy"] is False
-        transport = captured["kwargs"]["transport"]
-        assert transport.timeout == 30
-        assert transport.retries == 5
-        assert transport.country is None
-        assert transport.proxy is None
-        assert captured["kwargs"]["max_results"] is None
-        assert captured["kwargs"]["beam_width"] is None
-        assert captured["kwargs"]["time_budget"] is None
 
     def test_build_price_selector_command_shell_quotes_input(self):
         selector = "sel'ector with space"

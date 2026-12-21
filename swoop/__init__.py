@@ -91,6 +91,7 @@ from ._validate import (
     validate_iata_code,
     validate_search_params,
     validate_time_range,
+    validate_trip_limits,
 )
 from .rpc import _normalize_rpc_leg
 
@@ -115,6 +116,11 @@ def _filter_trip_options_by_flight_number(
     return replace(result, results=filtered)
 
 
+def _refuse_bags(passengers: Passengers) -> None:
+    if passengers.carry_on_bags or passengers.checked_bags:
+        raise ValueError("Google does not add bags to deals and explore fares; price the trip with search()")
+
+
 def _validate_leg_search_inputs(
     legs: list[SearchLeg],
     *,
@@ -133,6 +139,7 @@ def _validate_leg_search_inputs(
         validate_iata_code(leg.from_airport, f"legs[{idx}].from_airport")
         validate_iata_code(leg.to_airport, f"legs[{idx}].to_airport")
         validate_date(leg.date, f"legs[{idx}].date")
+        validate_trip_limits(leg.max_duration, leg.min_layover, leg.max_layover)
 
     if leg_time_windows:
         for idx, window in enumerate(leg_time_windows):
@@ -183,7 +190,7 @@ def search_legs(
     """Search Google Flights using explicit leg definitions.
 
     Trip type is determined from ``len(legs)``.
-    Per-leg ``max_stops`` and ``airlines`` come from each :class:`SearchLeg`.
+    Per-leg filters come from each :class:`SearchLeg`.
 
     Args:
         legs: List of :class:`SearchLeg` objects (1 or more).
@@ -216,6 +223,9 @@ def search_legs(
             leg.date,
             max_stops=leg.max_stops,
             airlines=list(leg.airlines) if leg.airlines else None,
+            max_duration=leg.max_duration,
+            min_layover=leg.min_layover,
+            max_layover=leg.max_layover,
         )
         for leg in legs
     ]
@@ -252,6 +262,9 @@ def search(
     latest_arrival: Optional[int] = None,
     return_earliest_departure: Optional[int] = None,
     return_latest_departure: Optional[int] = None,
+    max_duration: Optional[int] = None,
+    min_layover: Optional[int] = None,
+    max_layover: Optional[int] = None,
     transport: TransportConfig = TransportConfig(),
     max_results: Optional[int] = None,
     beam_width: Optional[int] = None,
@@ -284,6 +297,9 @@ def search(
         latest_arrival: Latest arrival hour (1–24).
         return_earliest_departure: Earliest return departure hour (0–23).
         return_latest_departure: Latest return departure hour (1–24).
+        max_duration: Longest travel time each way, in minutes.
+        min_layover: Shortest layover, in minutes. Nonstop flights still count.
+        max_layover: Longest layover, in minutes. Nonstop flights still count.
         transport: HTTP transport configuration (default ``TransportConfig()``).
         max_results: Maximum trip combinations the beam search targets
             (default 10).  Only affects multi-leg (3+ city) searches.
@@ -337,6 +353,9 @@ def search(
         latest_arrival=latest_arrival,
         return_earliest_departure=return_earliest_departure,
         return_latest_departure=return_latest_departure,
+        max_duration=max_duration,
+        min_layover=min_layover,
+        max_layover=max_layover,
     )
 
     first_leg_airlines = list(airlines) if airlines else None
@@ -357,6 +376,9 @@ def search(
             latest_departure=latest_departure,
             earliest_arrival=earliest_arrival,
             latest_arrival=latest_arrival,
+            max_duration=max_duration,
+            min_layover=min_layover,
+            max_layover=max_layover,
         )
     ]
     if return_date is not None:
@@ -369,6 +391,9 @@ def search(
                 airlines=list(airlines) if airlines else None,
                 earliest_departure=return_earliest_departure,
                 latest_departure=return_latest_departure,
+                max_duration=max_duration,
+                min_layover=min_layover,
+                max_layover=max_layover,
             )
         )
 
@@ -855,6 +880,7 @@ def explore(
     validate_iata_code(origin, "origin")
     validate_cabin(cabin)
     validate_adults(passengers.adults)
+    _refuse_bags(passengers)
     if max_stops is not None and not (0 <= max_stops <= 2):
         raise ValueError(f"max_stops must be 0, 1, or 2, got {max_stops!r}")
     if one_way and trip_length is not None:
@@ -1122,6 +1148,7 @@ def deals(
         validate_iata_code(code, f"origin[{idx}]" if len(origin_list) > 1 else "origin")
     validate_cabin(cabin)
     validate_adults(passengers.adults)
+    _refuse_bags(passengers)
     # Airlines codes are 2-letter (e.g. "DL"); no validation here — matches
     # the search() pass-through approach. Bad codes simply return no deals.
 

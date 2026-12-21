@@ -24,6 +24,9 @@ message FlightData {
   optional int32 latest_departure = 9;
   optional int32 earliest_arrival = 10;
   optional int32 latest_arrival = 11;
+  optional int32 max_duration = 12;
+  optional int32 min_layover = 17;
+  optional int32 max_layover = 18;
 }
 
 enum Seat {
@@ -49,10 +52,16 @@ enum Passenger {
   INFANT_ON_LAP  = 4;
 }
 
+message Bags {
+  optional int32 carry_on = 2;
+  optional int32 checked = 3;
+}
+
 message Info {
   repeated FlightData data = 3;
   Seat seat = 9;
   repeated Passenger passengers = 8;
+  Bags bags = 13;
   Trip trip = 19;
   optional bool exclude_basic_economy = 25;
 }

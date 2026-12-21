@@ -35,6 +35,9 @@ class SearchLeg:
         to_airport: Destination IATA code.
         max_stops: Maximum number of stops. None = any.
         airlines: Filter to these airline IATA codes or alliances.
+        max_duration: Longest travel time of this leg, in minutes.
+        min_layover: Shortest layover, in minutes.
+        max_layover: Longest layover, in minutes.
     """
 
     date: str
@@ -42,6 +45,9 @@ class SearchLeg:
     to_airport: str
     max_stops: Optional[int] = None
     airlines: Optional[List[str]] = None
+    max_duration: Optional[int] = None
+    min_layover: Optional[int] = None
+    max_layover: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.from_airport = self.from_airport.upper()

@@ -334,7 +334,7 @@ class TestVerboseFlag:
             log.setLevel(saved_level)
             log.propagate = saved_propagate
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_verbose_attaches_and_restores_during_command(self, mock_search):
         """During the invocation the handler is attached and the level is
         DEBUG; after Click closes the context, prior state is restored."""
@@ -371,7 +371,7 @@ class TestVerboseFlag:
             isinstance(h, _SwoopVerboseHandler) for h in swoop_log.handlers
         )
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_verbose_short_flag(self, mock_search):
         """-v is equivalent to --verbose."""
         import logging
@@ -389,7 +389,7 @@ class TestVerboseFlag:
         assert result.exit_code == 0
         assert observed_level == [logging.DEBUG]
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_verbose_idempotent_within_invocation(self, mock_search):
         """Re-invoking with --verbose must not stack handlers even if
         the cleanup didn't fire between calls (e.g. exception path)."""
@@ -419,7 +419,7 @@ class TestVerboseFlag:
         )
         assert count == 1, f"expected 1 verbose handler, got {count}"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_no_verbose_leaves_logging_quiet(self, mock_search):
         """Without --verbose, no handler is added and the level is unchanged."""
         import logging
@@ -454,7 +454,7 @@ class TestVerboseFlag:
 
 
 class TestSearchCommand:
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_json_output(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -471,7 +471,7 @@ class TestSearchCommand:
         assert data["results"][0]["selector"] == "selector-1"
         assert data["results"][0]["legs"][0]["itinerary"]["flight_summary"] == "DL 2300"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_table_output(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -486,7 +486,7 @@ class TestSearchCommand:
         assert "swoop price --selector" in result.output
         assert "selector-1" not in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_csv_output(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -499,7 +499,7 @@ class TestSearchCommand:
         assert "selector" in lines[0]
         assert len(lines) == 4  # header + 3 results
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_brief_output(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -514,7 +514,7 @@ class TestSearchCommand:
         assert "Prices shown are shopping totals." in result.output
         assert "--show-price-commands" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_limit(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -526,7 +526,7 @@ class TestSearchCommand:
         data = json.loads(result.output)
         assert len(data["results"]) == 1
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_no_results(self, mock_search):
         mock_search.return_value = SearchResult(results=[])
         runner = CliRunner()
@@ -552,7 +552,7 @@ class TestSearchCommand:
         assert result.exit_code == 2
         assert "not a valid date" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_nonstop_flag(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -562,9 +562,9 @@ class TestSearchCommand:
         assert result.exit_code == 0
         # Verify nonstop was passed
         _, kwargs = mock_search.call_args
-        assert kwargs["nonstop"] is True
+        assert kwargs["max_stops"] == 0
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_roundtrip(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -575,7 +575,7 @@ class TestSearchCommand:
         _, kwargs = mock_search.call_args
         assert kwargs["return_date"] == _RETURN
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_rate_limit_error(self, mock_search):
         from swoop.exceptions import SwoopRateLimitError
         mock_search.side_effect = SwoopRateLimitError()
@@ -586,7 +586,7 @@ class TestSearchCommand:
         assert result.exit_code == 3
         assert "Rate limited" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_http_error(self, mock_search):
         from swoop.exceptions import SwoopHTTPError
         mock_search.side_effect = SwoopHTTPError(500)
@@ -597,7 +597,7 @@ class TestSearchCommand:
         assert result.exit_code == 3
         assert "HTTP 500" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_parse_error(self, mock_search):
         from swoop.exceptions import SwoopParseError
         mock_search.side_effect = SwoopParseError("bad")
@@ -608,7 +608,7 @@ class TestSearchCommand:
         assert result.exit_code == 4
         assert "Could not parse" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_validation_error(self, mock_search):
         mock_search.side_effect = ValueError("origin must be valid")
         runner = CliRunner()
@@ -618,7 +618,7 @@ class TestSearchCommand:
         assert result.exit_code == 2
         assert "origin must be valid" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_airline_filter(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -627,9 +627,9 @@ class TestSearchCommand:
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["airline"] == ("DL", "UA")
+        assert kwargs["airlines"] == ["DL", "UA"]
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_case_insensitive_iata(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -642,7 +642,7 @@ class TestSearchCommand:
         assert args[0] == "JFK"
         assert args[1] == "LAX"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_roundtrip_labels_prices(self, mock_search):
         """Roundtrip search renders complete trip rows."""
         mock_search.return_value = _make_search_result(1)
@@ -653,7 +653,7 @@ class TestSearchCommand:
         assert result.exit_code == 0
         assert "JFK -> LAX" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     @patch("swoop.price_selector")
     def test_search_does_not_price_results(self, mock_price_selector, mock_search):
         mock_search.return_value = _make_search_result()
@@ -664,7 +664,7 @@ class TestSearchCommand:
         assert result.exit_code == 0
         mock_price_selector.assert_not_called()
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_show_price_commands(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -676,7 +676,7 @@ class TestSearchCommand:
         assert "1. swoop price --selector 'selector-1'" in result.output
         assert "2. swoop price --selector 'selector-2'" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_show_price_commands_respects_limit(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -703,7 +703,7 @@ class TestSearchCommand:
         assert result.exit_code == 2
         assert "--show-price-commands is only supported with table or brief output" in result.stderr
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_connecting_flight_table(self, mock_search):
         """Table output shows layover info for connecting flights."""
         mock_search.return_value = SearchResult(
@@ -717,7 +717,7 @@ class TestSearchCommand:
         assert "stop" in result.output
         assert "ORD" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_default_retries(self, mock_search):
         """CLI search passes retries=2 by default."""
         mock_search.return_value = _make_search_result()
@@ -725,9 +725,9 @@ class TestSearchCommand:
         result = runner.invoke(main, ["search", "JFK", "LAX", _FUTURE, "-q"])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["retries"] == 2
+        assert kwargs["transport"].retries == 2
 
-    @patch("swoop.cli.commands._run_search_legs")
+    @patch("swoop.search_legs")
     def test_leg_search_mode(self, mock_search_legs):
         mock_search_legs.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1122,7 +1122,7 @@ class TestPriceCommand:
 
 
 class TestCurrencyDisplay:
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_gbp_table_output(self, mock_search):
         """GBP currency renders pound symbol in table output."""
         from swoop.builders import ItinerarySummary
@@ -1144,7 +1144,7 @@ class TestCurrencyDisplay:
         assert result.exit_code == 0
         assert "\u00a3150" in result.output  # £150
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_gbp_brief_output(self, mock_search):
         """GBP currency renders pound symbol in brief output."""
         from swoop.builders import ItinerarySummary
@@ -1202,7 +1202,7 @@ class TestCurrencyDisplay:
         assert data["price"] == 150
         assert data["currency"] == "GBP"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_search_json_includes_currency(self, mock_search):
         """Search JSON output includes currency field."""
         from swoop.builders import ItinerarySummary
@@ -1228,7 +1228,7 @@ class TestCurrencyDisplay:
         assert data["results"][0]["price"] == 150
         assert data["results"][0]["currency"] == "GBP"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_search_csv_includes_currency(self, mock_search):
         """Search CSV output includes currency column."""
         from swoop.builders import ItinerarySummary
@@ -1259,7 +1259,7 @@ class TestCurrencyDisplay:
 
 
 class TestNewFlags:
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_country_flag_search(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1268,9 +1268,9 @@ class TestNewFlags:
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["country"] == "GB"
+        assert kwargs["transport"].country == "GB"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_proxy_flag_search(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1279,9 +1279,9 @@ class TestNewFlags:
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["proxy"] == "socks5://localhost:1080"
+        assert kwargs["transport"].proxy == "socks5://localhost:1080"
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_children_flag_search(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1290,9 +1290,9 @@ class TestNewFlags:
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["children"] == 2
+        assert kwargs["passengers"].children == 2
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_infants_flags_search(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1303,8 +1303,8 @@ class TestNewFlags:
         ])
         assert result.exit_code == 0
         _, kwargs = mock_search.call_args
-        assert kwargs["infants_in_seat"] == 1
-        assert kwargs["infants_on_lap"] == 1
+        assert kwargs["passengers"].infants_in_seat == 1
+        assert kwargs["passengers"].infants_on_lap == 1
 
     @patch("swoop.check_price")
     def test_country_flag_price(self, mock_check):
@@ -1380,7 +1380,7 @@ class TestNewFlags:
 
 
 class TestEnrichedOutput:
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_brief_shows_duration_and_stops(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -1393,7 +1393,7 @@ class TestEnrichedOutput:
         assert "5h 15m" in lines[0]
         assert "Nonstop" in lines[0]
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_brief_shows_stops_for_connecting(self, mock_search):
         mock_search.return_value = SearchResult(
             results=[_make_trip_option(_make_connecting_itinerary(), index=1)],
@@ -1405,7 +1405,7 @@ class TestEnrichedOutput:
         assert result.exit_code == 0
         assert "1 stop" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_csv_has_new_columns(self, mock_search):
         mock_search.return_value = _make_search_result()
         runner = CliRunner()
@@ -1423,7 +1423,7 @@ class TestEnrichedOutput:
         # Data row should have duration value
         assert "315" in lines[1]  # travel_time=315
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_table_shows_co2_column(self, mock_search):
         itin = _make_itinerary(
             carbon_emissions=CarbonEmissions(
@@ -1441,7 +1441,7 @@ class TestEnrichedOutput:
         assert result.exit_code == 0
         assert "-12%" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_table_co2_absent_shows_dash(self, mock_search):
         mock_search.return_value = _make_search_result(1)
         runner = CliRunner()
@@ -1452,7 +1452,7 @@ class TestEnrichedOutput:
         # CO2 column header should be present
         assert "CO2" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_table_shows_legroom_nonstop(self, mock_search):
         """Nonstop flights show legroom in the trip line."""
         mock_search.return_value = _make_search_result(1)
@@ -1463,7 +1463,7 @@ class TestEnrichedOutput:
         assert result.exit_code == 0
         assert "32 inches" in result.output
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_table_overnight_layover(self, mock_search):
         """Overnight layovers are indicated."""
         f1 = _make_segment(
@@ -1505,7 +1505,7 @@ class TestEnrichedOutput:
         assert result.exit_code == 0
         assert "overnight" in result.output.lower()
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_short_list_is_announced(self, mock_search):
         """The beam options cannot lengthen a one-way list, so do not suggest them."""
         mock_search.return_value = SearchResult(
@@ -1557,7 +1557,7 @@ class TestPastDateWarningStreamSeparation:
     failure class can't return if someone ever routes the warning to stdout.
     """
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_search_past_date_warns_on_stderr_only(self, mock_search):
         import json
         mock_search.return_value = _make_search_result()
@@ -1593,7 +1593,7 @@ class TestUpstreamErrorHandling:
     CLI must catch it explicitly — otherwise an upstream outage (which fires
     often under throttling) crashes the command with a raw traceback."""
 
-    @patch("swoop.cli.commands._run_search")
+    @patch("swoop.search")
     def test_search_reports_upstream_error_cleanly(self, mock_search):
         mock_search.side_effect = SwoopUpstreamError(
             13, type_url="type.googleapis.com/travel.frontend.flights.ErrorResponse"

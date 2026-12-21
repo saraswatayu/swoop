@@ -79,6 +79,9 @@ def _normalize_rpc_leg(
     latest_departure: Optional[int] = None,
     earliest_arrival: Optional[int] = None,
     latest_arrival: Optional[int] = None,
+    max_duration: Optional[int] = None,
+    min_layover: Optional[int] = None,
+    max_layover: Optional[int] = None,
     selected_legs: Optional[list[list[Any]]] = None,
 ) -> dict[str, Any]:
     """Normalize a single search leg for generic request building."""
@@ -92,6 +95,9 @@ def _normalize_rpc_leg(
         "latest_departure": latest_departure,
         "earliest_arrival": earliest_arrival,
         "latest_arrival": latest_arrival,
+        "max_duration": max_duration,
+        "min_layover": min_layover,
+        "max_layover": max_layover,
         "selected_legs": selected_legs,
     }
 
@@ -134,6 +140,7 @@ def _build_segment_from_leg(leg: dict[str, Any]) -> list[Any]:
         stops_val = STOPS_ANY
     else:
         stops_val = max_stops + 1
+    max_duration = leg.get("max_duration")
 
     return [
         [[[leg["origin"], 0]]],       # departure airport
@@ -148,12 +155,12 @@ def _build_segment_from_leg(leg: dict[str, Any]) -> list[Any]:
         leg.get("airlines"),          # airlines filter
         None,                         # placeholder
         leg["date"],                  # travel date (YYYY-MM-DD)
-        None,                         # max duration
+        [max_duration] if max_duration else None,  # longest travel time (minutes)
         leg.get("selected_legs"),     # selected flight for expansion
-        None,                         # layover airports
-        None,                         # placeholder
-        None,                         # placeholder
-        None,                         # layover duration
+        None,                         # connect only at these airports
+        None,                         # never connect at these airports
+        leg.get("min_layover"),       # shortest layover (minutes)
+        leg.get("max_layover"),       # longest layover (minutes)
         None,                         # emissions
         3,                            # constant
     ]
@@ -171,6 +178,7 @@ def _build_filters_from_legs(
     seat_type = CABIN_CLASS_MAP.get(cabin, 1)
     segments = [_build_segment_from_leg(leg) for leg in legs]
     trip_type = _trip_type_from_legs(legs)
+    bags = [passengers.carry_on_bags, passengers.checked_bags]
 
     filters = [
         [],                                          # empty array
@@ -183,10 +191,10 @@ def _build_filters_from_legs(
             seat_type,                               # [5] seat type
             [passengers.adults, passengers.children, passengers.infants_in_seat, passengers.infants_on_lap],  # [6] passengers
             None,                                    # [7] price limit
-            None,                                    # [8-12] placeholders
+            None,                                    # [8-9] placeholders
             None,
-            None,
-            None,
+            bags if any(bags) else None,             # [10] carry-on and checked bags to price in
+            None,                                    # [11-12] placeholders
             None,
             segments,                                # [13] flight segments
             None,                                    # [14-16] placeholders

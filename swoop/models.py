@@ -11,12 +11,27 @@ from .decoder import BookingOption, Itinerary, PriceInsights, PriceRange, _fligh
 
 @dataclass
 class Passengers:
-    """Passenger counts for a flight search."""
+    """Passenger counts for a flight search, and the bags the fare must cover.
+
+    Bags are totals for the whole party. Google prices at most one carry-on and
+    one checked bag per person, not counting infants on a lap.
+    """
 
     adults: int = 1
     children: int = 0
     infants_in_seat: int = 0
     infants_on_lap: int = 0
+    carry_on_bags: int = 0
+    checked_bags: int = 0
+
+    def __post_init__(self) -> None:
+        if (self.carry_on_bags, self.checked_bags) == (0, 0):
+            return
+        seats = self.adults + self.children + self.infants_in_seat
+        for name in ("carry_on_bags", "checked_bags"):
+            bags = getattr(self, name)
+            if type(bags) is not int or not 0 <= bags <= seats:
+                raise ValueError(f"{name} must be between 0 and {seats}, one per seat, got {bags!r}")
 
 
 @dataclass

@@ -47,6 +47,7 @@ Itinerary summary:
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, List, Optional, Tuple
 
 from ._formatting import fmt_clock, fmt_duration
@@ -347,8 +348,8 @@ class PriceRange:
 
 @dataclass
 class PriceInsightPoint:
-    """The cheapest fare on one past day."""
-    timestamp_ms: int = 0  # Unix epoch milliseconds
+    """The cheapest fare found on one day."""
+    date: str = ""  # YYYY-MM-DD at the departure airport
     price: int = 0
 
 
@@ -356,9 +357,10 @@ class PriceInsightPoint:
 class PriceInsights:
     """Google Flights' "Price insights" panel, for the cabin searched.
 
-    Prices are in the search currency's major unit. Google sends the panel only
-    on the public page, so a search answered by the RPC has none. Some routes
-    and cabins have none at all.
+    Prices are for the whole party, in the search currency's major unit. Google
+    sends the panel only on the public page, so a search answered by the RPC has
+    none. Some routes and cabins have none at all, and searches for more than
+    one traveler came back without ``history``.
 
     Google calls a fare "typical" while ``current_price`` is between
     ``typical_low`` and ``typical_high``, and "high" above that. The band is not
@@ -370,7 +372,7 @@ class PriceInsights:
     typical_low: Optional[int] = None
     typical_high: Optional[int] = None
     destination_city: Optional[str] = None
-    history: List[PriceInsightPoint] = field(default_factory=list)  # One point a day, about 60 days, oldest first
+    history: List[PriceInsightPoint] = field(default_factory=list)  # About 60 days, oldest first, ending today
 
 
 @dataclass
@@ -710,12 +712,17 @@ def _decode_price_insights(data: list) -> Optional[PriceInsights]:
         value = _safe_get(block, list(path))
         return value if type(value) is int else None
 
+    history = []
     days = _safe_get(block, [10, 0])
-    history = [
-        PriceInsightPoint(timestamp_ms=point[0], price=point[1])
-        for point in (days if isinstance(days, list) else [])
-        if isinstance(point, list) and [type(part) for part in point[:2]] == [int, int]
-    ]
+    for point in days if isinstance(days, list) else []:
+        try:
+            # Midnight at the departure airport. Adding 13 hours lands inside
+            # that same date in UTC for every offset from -10 to +13.
+            day = datetime(1970, 1, 1) + timedelta(milliseconds=point[0], hours=13)
+            if type(point[1]) is int:
+                history.append(PriceInsightPoint(date=day.date().isoformat(), price=point[1]))
+        except (TypeError, IndexError, OverflowError):
+            continue
     city = _safe_get(block, [12])
     insights = PriceInsights(
         price_level=number(0),

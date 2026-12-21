@@ -327,7 +327,7 @@ def set_country(country: Optional[str]) -> None:
     """Set the default country for all subsequent requests.
 
     Controls the Google Flights point of sale, which determines currency
-    and available fares.  Uses the ``gl=`` query parameter (ISO 3166-1
+    and available fares.  A selector keeps the country it was found with.  Uses the ``gl=`` query parameter (ISO 3166-1
     alpha-2 country code).
 
     .. note::

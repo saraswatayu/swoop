@@ -281,7 +281,7 @@ class TestFrozenDataclassFields:
         assert self._field_names(PriceRange) == expected
 
     def test_price_insight_point_fields(self):
-        expected = {"timestamp_ms", "price"}
+        expected = {"date", "price"}
         assert self._field_names(PriceInsightPoint) == expected
 
     def test_price_insights_fields(self):

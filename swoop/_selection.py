@@ -475,7 +475,7 @@ def _validate_selector(payload: dict[str, Any]) -> None:
         _require(stops is None or (type(stops) is int and stops >= 0), "stop filter")
         _require(isinstance(airlines, list) and all(isinstance(a, str) for a in airlines), "airline filter")
 
-    _require(isinstance(selected_legs, list) and len(selected_legs) <= len(query_legs), "selected legs")
+    _require(isinstance(selected_legs, list) and 0 < len(selected_legs) <= len(query_legs), "selected legs")
     for flights in selected_legs:
         for origin, date, destination, _, airline, number in flights:
             identity = (origin, date, destination, airline, number)

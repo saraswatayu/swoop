@@ -118,6 +118,10 @@ def test_selector_keeps_country_and_currency(monkeypatch, legs):
     selection.price_trip_selector(selector, transport=TransportConfig(currency="EUR"))
     assert {(t.country, t.currency) for t in used} == {("GB", "EUR")}
 
+    used.clear()
+    selection.price_trip_selector(selector, transport=TransportConfig(country="FR"))
+    assert {(t.country, t.currency) for t in used} == {("FR", "JPY")}
+
 
 def test_selector_remembers_set_country(monkeypatch):
     leg = {"origin": "JFK", "destination": "LAX", "date": DATE}

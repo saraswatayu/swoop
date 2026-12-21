@@ -2,6 +2,34 @@
 
 Upgrade notes for swoop. Each section shows the old call shape, the new one, and what (if anything) you have to change.
 
+## 0.7 → 0.8
+
+### `timeout` covers the whole request
+
+`TransportConfig.timeout` used to restart on every retry, so `timeout=90` with
+two retries could take several minutes. It now covers one request with all its
+retries and waits. When too little time is left for a retry, swoop raises
+`SwoopRateLimitError` at once.
+
+What you need to do: nothing with the defaults. If you set a short timeout and
+rely on retries, raise it. Each retry waits longer than the one before (about 1,
+2, then 4 seconds).
+
+### Selectors keep their country
+
+A selector now remembers the country and currency it was found with, including a
+country from `set_country()`. `price_selector()` uses them even if you call
+`set_country()` later.
+
+What you need to do: to price a selector somewhere else, pass the country to the
+call: `price_selector(selector, transport=TransportConfig(country="US"))`.
+Selectors from older versions still work and still follow `set_country()`.
+
+### `deals()` follows `set_country()`
+
+After `set_country("GB")`, deals now come in pounds. They came in US dollars
+before.
+
 ## 0.6 → 0.7
 
 ### Upstream outages now raise instead of returning empty

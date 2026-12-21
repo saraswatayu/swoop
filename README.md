@@ -257,11 +257,11 @@ Without `currency`, Google uses the country's own. A selector remembers both set
 insights = search("JFK", "LAX", "2027-06-15").price_insights
 if insights:
     print(f"${insights.current_price} now; typical is ${insights.typical_low}-{insights.typical_high}")
-    for day in insights.history:  # one point a day for about 60 days
-        print(day.timestamp_ms, day.price)
+    for day in insights.history:  # about 60 days, ending today
+        print(day.date, day.price)
 ```
 
-Google sends these only on its public page. swoop reads that page when Google rejects the normal request, so expect `None` on many searches.
+The prices are for the whole party. Google sends them only on its public page. swoop reads that page when Google rejects the normal request, so expect `None` on many searches.
 
 ### Booking Details (Fare Options)
 

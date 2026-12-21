@@ -85,14 +85,16 @@ with a history that reached 115.
 
 ### Price History Graph (`data[5][10][0]`)
 
-Array of `[timestamp_ms, price]` pairs, one per day, ~60 days:
+Array of `[timestamp_ms, price]` pairs, one per day, ~60 days. The timestamp is
+midnight at the departure airport (checked live from HNL, LAX, JFK, LHR, CDG, DEL,
+HND and AKL). Searches for two adults had no history, and prices for the party:
 
 ```json
 [
-  [1767848400000, 194],   // Jan 7 2026, $194
-  [1767934800000, 194],   // Jan 8 2026, $194
+  [1767848400000, 194],   // Jan 8 2026, $194
+  [1767934800000, 194],   // Jan 9 2026, $194
   ...
-  [1773028800000, 321]    // Mar 7 2026, $321 (most recent)
+  [1773028800000, 321]    // Mar 9 2026, $321 (most recent)
 ]
 ```
 

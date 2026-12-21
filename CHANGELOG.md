@@ -10,14 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`SwoopTransportError`** for a request that gets no response (timeout, DNS, dropped connection). It is a `SwoopError`, with the HTTP client's own exception as its cause. Before, that exception reached you as it was, and the CLI printed a traceback.
-
 - **`search_next_leg(selector)`** and `swoop next SELECTOR` list the flights you can take after a chosen one. A round-trip search lists outbound flights; this lists the returns for the one you pick, with trip totals.
 - **`Segment.cabin_class`** gives the cabin of each flight, also in JSON output. A business search can include a connecting flight in economy; Google already said so and swoop dropped it.
+- **Fares with bags.** `Passengers` has `carry_on_bags` and `checked_bags`, for the whole party. Search and bookable prices then include them. The CLI options are `--carry-on` and `--checked-bags`. `deals()` and `explore()` raise `ValueError` for bags, because their fares never include them.
+- **`max_duration`, `min_layover` and `max_layover`** (minutes) in `search()`, `SearchLeg` and `swoop search`. Selectors keep them.
 
 ### Changed
 
 - When a selector or a price check leaves a flight open, swoop prices the cheapest one. Before, it took the first in the list, which was the earliest departure, so the price could be above the total you saw in the search.
 - **`search()` returns every flight for one-way trips and round trips.** Before, it asked for the short list Google shows above "View more flights": 28 of 101 flights for one JFK to LAX day. When Google rejects the call, the public page still has only the short list, and `SearchResult.is_complete` is now `False`. `check_price()` and `price_selector()` raise `SwoopUpstreamError` when a flight is missing from the short list, because it may still be on sale.
+
+### Removed
+
+- `swoop.builders.TFSData`, which was never exported and which nothing used.
 
 ## [0.8.0] - 2026-12-21
 

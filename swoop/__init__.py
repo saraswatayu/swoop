@@ -118,7 +118,7 @@ def _filter_trip_options_by_flight_number(
 
 def _refuse_bags(passengers: Passengers) -> None:
     if passengers.carry_on_bags or passengers.checked_bags:
-        raise ValueError("Google does not add bags to deals and explore fares; price the trip with search()")
+        raise ValueError("deals() and explore() cannot price bags; use search()")
 
 
 def _validate_leg_search_inputs(

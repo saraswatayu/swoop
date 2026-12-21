@@ -38,7 +38,7 @@ pip install swoop-flights[cli]
 ## CLI
 
 <p align="center">
-  <img src="docs/screenshot.svg" alt="swoop search JFK LAX 2027-06-15" width="750">
+  <img src="docs/screenshot.svg" alt="swoop search JFK LAX 2026-06-15" width="750">
 </p>
 
 ```bash
@@ -249,7 +249,7 @@ from swoop import search, TransportConfig
 results = search("JFK", "LAX", "2027-06-15", transport=TransportConfig(country="GB", currency="JPY"))
 ```
 
-Without `currency`, Google uses the country's own. A selector remembers both settings, so `price_selector()` prices the trip the same way. On the command line, use `--country GB --currency JPY`.
+Without `currency`, Google uses the country's own. A selector remembers both settings, so `price_selector()` prices the trip the same way. On the command line, `search`, `price` and `deals` take `--country GB --currency JPY`.
 
 ### Price Insights
 
@@ -362,7 +362,7 @@ shows up as a `PriceChange` rather than a new+gone pair.
 </details>
 
 > [!TIP]
-> Google rate-limits aggressively. Every call retries an HTTP 429 twice, with exponential backoff and jitter. `TransportConfig(timeout=90, retries=2)` sets the limits; `timeout` covers one request with all its retries and waits, so raise both together.
+> Google rate-limits aggressively. Requests retry an HTTP 429 twice, with exponential backoff and jitter. `TransportConfig(timeout=90, retries=2)` sets the limits; `timeout` covers one request with all its retries and waits, so raise both together.
 
 ### Destination Discovery (explore)
 

@@ -153,6 +153,11 @@ class TestSearchFallback:
         keys = [key(i) for i in result.other]
         assert len(keys) > 1 and keys == sorted(keys)
 
+    def test_price_insights_reach_search(self, rejected_rpc):
+        data = [*_shopping_data(), None, [3, [None, 209]]]  # the fixture stops at [3]
+        rejected_rpc(_Page(make_page_html(_filters(_oneway(), exclude_basic_economy=True), data)))
+        assert swoop.search("JFK", "LAX", DATE).price_insights.current_price == 209
+
     @pytest.mark.parametrize("currency,expected", [("jpy", ["JPY"]), (None, None)])
     def test_requested_currency_reaches_the_page(self, rejected_rpc, currency, expected):
         page = rejected_rpc(_Page(make_page_html(_filters(_oneway()), _shopping_data())))

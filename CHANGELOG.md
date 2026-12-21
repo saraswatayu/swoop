@@ -15,12 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`TransportConfig.timeout` now covers one request with all its retries and waits.** Before, every retry got the full timeout again. When no time is left for a retry, `SwoopRateLimitError` is raised at once.
-- `deals()` now follows `set_country()` when it picks a currency.
+- `deals()` now follows `set_country()` when it picks a currency, and shows Bulgaria in euros.
+- `diff_deals()` and `watch_deals()` no longer report a price change when only the currency changed.
 
 ### Fixed
 
 - `deals()` served from the public page outside the US could label another currency as US dollars. It now asks the page for the currency on the label.
-- A damaged selector now fails before it sends a request.
+- A damaged selector is refused before it sends a request.
 - Python 3.10 installs airportsdata 2026.6.24, its last compatible release. The older 20260315 sorted higher and was picked before.
 
 ## [0.7.1] - 2026-12-21

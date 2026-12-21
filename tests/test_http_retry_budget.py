@@ -65,3 +65,11 @@ def test_other_http_errors_are_not_retried(post):
     with pytest.raises(SwoopHTTPError) as caught:
         post(server, timeout=5, retries=5)
     assert caught.value.status_code == 503 and len(server.timeouts) == 1
+
+
+def test_wait_that_overruns_never_gives_a_negative_timeout(post):
+    server = _Server((0, 429), (0, 429))
+    server.sleep = lambda _seconds: setattr(server, "now", 99)
+    with pytest.raises(SwoopRateLimitError):
+        post(server, timeout=5, retries=1)
+    assert server.timeouts == [5, 0]

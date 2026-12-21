@@ -15,7 +15,6 @@ from ._validate import (
     validate_adults,
     validate_cabin,
     validate_date,
-    validate_iata_code,
     validate_time_range,
 )
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
@@ -24,6 +23,7 @@ from .models import Passengers, PriceResult, ResolvedLeg, SearchResult, Transpor
 from .rpc import (
     SORT_DEPARTURE_TIME,
     _build_selected_legs,
+    _effective_country,
     _normalize_rpc_leg,
     _search_from_legs,
     get_trip_booking_results,
@@ -89,7 +89,7 @@ def encode_trip_selector(
 ) -> str:
     payload = {
         "v": 1,
-        "country": transport.country,
+        "country": _effective_country(transport.country),
         "currency": transport.currency,
         "query_legs": [_selector_query_leg(leg) for leg in request_legs],
         "selected_legs": [_build_selected_legs(itinerary) for itinerary in itineraries],
@@ -451,8 +451,8 @@ def _require(condition: bool, what: str) -> None:
 def _validate_selector(payload: dict[str, Any]) -> None:
     """Reject a damaged selector before it costs a request.
 
-    Selected flights came from Google, so only their shape is checked: an
-    airport or carrier missing from our tables does not make them invalid.
+    Airports and carriers are not looked up: the optional airport list may be
+    missing them, or may not have been installed where the selector was made.
     """
     party = payload["passengers"]
     validate_cabin(payload["cabin"])
@@ -465,8 +465,7 @@ def _validate_selector(payload: dict[str, Any]) -> None:
     query_legs, selected_legs = payload["query_legs"], payload["selected_legs"]
     _require(isinstance(query_legs, list) and bool(query_legs), "query legs")
     for leg in query_legs:
-        validate_iata_code(leg["origin"], "origin")
-        validate_iata_code(leg["destination"], "destination")
+        _require(isinstance(leg["origin"], str) and isinstance(leg["destination"], str), "airport")
         validate_date(leg["date"], "date")
         validate_time_range(leg.get("earliest_departure"), "earliest_departure", 0, 23)
         validate_time_range(leg.get("latest_departure"), "latest_departure", 1, 24)
@@ -478,7 +477,6 @@ def _validate_selector(payload: dict[str, Any]) -> None:
 
     _require(isinstance(selected_legs, list) and len(selected_legs) <= len(query_legs), "selected legs")
     for flights in selected_legs:
-        _require(isinstance(flights, list) and bool(flights), "selected legs")
         for origin, date, destination, _, airline, number in flights:
             identity = (origin, date, destination, airline, number)
             _require(all(isinstance(part, str) for part in identity), "selected flight")

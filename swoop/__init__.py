@@ -472,8 +472,8 @@ def price_selector(
         transport: HTTP transport configuration (default ``TransportConfig()``).
 
     Returns:
-        A :class:`PriceResult`, or ``None`` if the selected itinerary no
-        longer exists.
+        A :class:`PriceResult`, or ``None`` if the selector is damaged or the
+        selected itinerary no longer exists.
 
     Raises:
         SwoopUpstreamError: If Google rejects the request with a structured

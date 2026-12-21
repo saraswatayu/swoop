@@ -91,8 +91,10 @@ def test_deals_always_ask_for_the_currency_they_are_labelled_with(client, monkey
     assert client.locale == expected
 
 
-def test_selector_keeps_country_and_currency(monkeypatch):
-    itinerary = make_simple_itinerary(origin="JFK", destination="LAX", date=DATE, booking_token="token")
+@pytest.mark.parametrize("legs", [1, 3])
+def test_selector_keeps_country_and_currency(monkeypatch, legs):
+    leg = {"origin": "JFK", "destination": "LAX", "date": DATE}
+    itinerary = make_simple_itinerary(**leg, booking_token="token")
     used = []
 
     def search(_legs, **kw):
@@ -105,32 +107,47 @@ def test_selector_keeps_country_and_currency(monkeypatch):
 
     monkeypatch.setattr(selection, "_search_from_legs", search)
     monkeypatch.setattr(selection, "fetch_trip_booking_options", book)
-    result = selection.search_trip_options(
-        [{"origin": "JFK", "destination": "LAX", "date": DATE}],
-        transport=TransportConfig(country="GB", currency="JPY"),
-    )
+    result = selection.search_trip_options([leg] * legs, transport=TransportConfig(country="GB", currency="JPY"))
     selector = result.results[0].selector
 
+    used.clear()
     assert selection.price_trip_selector(selector) is not None
-    assert [(t.country, t.currency) for t in used] == [("GB", "JPY")] * 3
+    assert {(t.country, t.currency) for t in used} == {("GB", "JPY")}
 
     used.clear()
     selection.price_trip_selector(selector, transport=TransportConfig(currency="EUR"))
-    assert [(t.country, t.currency) for t in used] == [("GB", "EUR")] * 2
+    assert {(t.country, t.currency) for t in used} == {("GB", "EUR")}
+
+
+def test_selector_remembers_set_country(monkeypatch):
+    leg = {"origin": "JFK", "destination": "LAX", "date": DATE}
+    monkeypatch.setattr(rpc, "_default_country", "GB")
+    selector = selection.encode_trip_selector(
+        request_legs=[leg], itineraries=[make_simple_itinerary(**leg)], cabin="economy", include_basic_economy=False,
+    )
+    assert selection.decode_trip_selector(selector)["country"] == "GB"
 
 
 @pytest.mark.parametrize("command", [
     ["search", "JFK", "LAX", DATE],
     ["search", "--leg", "JFK", "LAX", DATE],
     ["price", "JFK", "LAX", "--depart", DATE, "AA123"],
+    ["price", "--leg", "JFK", "LAX", DATE, "AA123"],
+    ["price", "--selector", "swoop:sel:1:x"],
     ["deals", "JFK"],
 ])
 def test_cli_currency(monkeypatch, command):
     used = []
-    for name in ("search", "search_legs", "check_price", "deals"):
+    for name in ("search", "search_legs", "check_price", "price_legs", "price_selector", "deals"):
         monkeypatch.setattr(swoop, name, lambda *_a, **kw: used.append(kw["transport"]))
     CliRunner().invoke(main, [*command, "--country", "GB", "--currency", "JPY", "-q"])
     assert [(t.country, t.currency) for t in used] == [("GB", "JPY")]
+
+
+@pytest.mark.parametrize("command", [["search", "JFK", "LAX", DATE], ["deals", "JFK"]])
+def test_cli_rejects_a_bad_currency(command):
+    result = CliRunner().invoke(main, [*command, "--currency", "US"])
+    assert result.exit_code == 2 and "ISO 4217" in result.output
 
 
 @pytest.mark.live

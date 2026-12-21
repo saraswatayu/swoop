@@ -78,14 +78,14 @@ with a history that reached 115.
 | **[6]** | int | **Cabin** — 1 economy, 3 business, 4 first | 1 |
 | **[7]** | [int, [null, int]] | **Time period metadata** — first value may be months of history, second is delta or threshold | [5, [null, 35]] |
 | **[8-9]** | null | Unused | — |
-| **[10]** | Array | **Price history graph** — `[0]` contains array of `[timestamp_ms, price_usd]` pairs. Typically ~60 data points covering ~60 days | See below |
+| **[10]** | Array | **Price history graph** — `[0]` contains array of `[timestamp_ms, price]` pairs. Typically ~60 data points covering ~60 days | See below |
 | **[11]** | Array | **Session metadata** (same structure as `data[0]`) | — |
 | **[12]** | string | **Destination city name** | "Los Angeles" |
 | **[13]** | Array | **Calendar/tracking metadata** — date milestones with days-until-departure | See below |
 
 ### Price History Graph (`data[5][10][0]`)
 
-Array of `[timestamp_ms, price_usd]` pairs, one per day, ~60 days:
+Array of `[timestamp_ms, price]` pairs, one per day, ~60 days:
 
 ```json
 [
@@ -603,8 +603,7 @@ filters[1]  = main filter block:
   [1][2]    = trip type (1=roundtrip, 2=one-way)
   [1][5]    = seat type (1=economy, 2=premium-economy, 3=business, 4=first)
   [1][6]    = passengers [adults, children, infants_seat, infants_lap]
-  [1][7]    = [null, max_price]            # major units of display currency; null when unset
-  [1][10]   = [carry_on, checked]           # requested bags per passenger; null when both zero
+  [1][7]    = price limit (null = no limit)
   [1][13]   = segments array (outbound + optional return)
   [1][17]   = 1 (constant)
 filters[2]  = sort order (1=top, 2=cheapest, 3=dep_time, 4=arr_time, 5=duration)
@@ -623,13 +622,11 @@ segment[3]  = max_stops (0=any, 1=nonstop, 2=one, 3=two)
 segment[4]  = airline_codes_filter
 segment[5]  = null
 segment[6]  = "YYYY-MM-DD"               # travel date
-segment[7]  = [max_duration]              # total leg duration ceiling in minutes, or null
+segment[7]  = null                        # max duration
 segment[8]  = selected_legs              # for return expansion
-segment[9]  = connecting_airports         # included connecting IATA codes, or null
-segment[10] = exclude_connecting_airports # excluded connecting IATA codes, or null
-segment[11] = min_layover_duration        # scalar minutes, or null
-segment[12] = max_layover_duration        # scalar minutes, or null
-segment[13] = null                        # unused/reserved
+segment[9]  = null                        # layover airports
+segment[10-12] = null
+segment[13] = null                        # layover duration
 segment[14] = 3                          # constant
 ```
 

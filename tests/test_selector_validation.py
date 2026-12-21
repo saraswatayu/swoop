@@ -31,12 +31,12 @@ def _payload(legs=1, **itinerary):
     (("passengers",), None), (("passengers", "adults"), 0),
     (("passengers", "children"), []), (("passengers", "infants_on_lap"), -1),
     (("query_legs",), None), (("query_legs",), []), (("query_legs",), [None]), (("query_legs",), [{}]),
-    (("query_legs", 0, "origin"), "jfk"), (("query_legs", 0, "date"), "tomorrow"),
+    (("query_legs", 0, "origin"), 1), (("query_legs", 0, "date"), "tomorrow"),
     (("query_legs", 0, "airlines"), [1]), (("query_legs", 0, "airlines"), 3),
     (("query_legs", 0, "earliest_departure"), {}), (("query_legs", 0, "latest_arrival"), "18"),
     (("query_legs", 0, "max_stops"), "1"), (("query_legs", 0, "max_stops"), -1),
     (("query_legs", 0, "max_stops"), True),
-    (("selected_legs",), None), (("selected_legs",), [None]), (("selected_legs",), [[]]),
+    (("selected_legs",), None), (("selected_legs",), [None]),
     (("selected_legs",), [[["JFK"]]]), (("selected_legs", 0, 0, 0), {}), (("selected_legs", 0, 0, 4), []),
 ])
 def test_damaged_field(monkeypatch, path, value):
@@ -56,9 +56,12 @@ def test_not_a_string(value):
         selection.resolve_trip_selector(value)
 
 
-def test_flight_through_an_airport_we_do_not_know(monkeypatch):
-    payload = _payload(destination="ZZX", airline="ZZZ")
-    itinerary = make_simple_itinerary(**{**LEG, "destination": "ZZX", "airline": "ZZZ"})
+@pytest.mark.parametrize("unlisted", ["ZZX", "NYC"])
+def test_airports_missing_from_our_list(monkeypatch, unlisted):
+    leg = {**LEG, "destination": unlisted}
+    itinerary = make_simple_itinerary(**leg, airline="ZZZ")
+    payload = _payload(destination=unlisted, airline="ZZZ")
+    payload["query_legs"] = [leg]
     monkeypatch.setattr(selection, "_search_from_legs", lambda *_a, **_kw: make_raw_result(itinerary))
     assert selection.resolve_trip_selector(_encode(payload))[2] == [itinerary]
 

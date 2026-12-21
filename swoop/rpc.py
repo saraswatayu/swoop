@@ -455,7 +455,7 @@ def _post_with_retry(
     # make range() empty, fall off the end, and return None — crashing callers
     # that dereference `res.text`.
     for attempt in range(max(1, 1 + transport.retries)):
-        res = client.post(url, content=body, headers=headers, timeout=deadline - time.monotonic())
+        res = client.post(url, content=body, headers=headers, timeout=max(0, deadline - time.monotonic()))
         if res.status_code == 200:
             logger.debug("HTTP 200 from %s (%d bytes)", short_url, len(res.text))
             return res

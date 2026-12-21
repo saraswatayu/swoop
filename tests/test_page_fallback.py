@@ -153,6 +153,13 @@ class TestSearchFallback:
         keys = [key(i) for i in result.other]
         assert len(keys) > 1 and keys == sorted(keys)
 
+    @pytest.mark.parametrize("currency,expected", [("jpy", ["JPY"]), (None, None)])
+    def test_requested_currency_reaches_the_page(self, rejected_rpc, currency, expected):
+        page = rejected_rpc(_Page(make_page_html(_filters(_oneway()), _shopping_data())))
+        rpc.search_raw("JFK", "LAX", DATE, transport=TransportConfig(currency=currency))
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(page.requested[0]).query)
+        assert query.get("curr") == expected
+
     def test_page_is_not_loaded_when_rpc_works(self, monkeypatch):
         body = ")]}'" + json.dumps([["wrb.fr", None, json.dumps(_shopping_data())]])
         monkeypatch.setattr(rpc, "_http_post", lambda *a, **kw: FakeHTTPResponse(200, body))

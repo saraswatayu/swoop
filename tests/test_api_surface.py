@@ -93,7 +93,7 @@ class TestFrozenExports:
         "SwoopHTTPError",
         "SwoopParseError",
         "SwoopRateLimitError",
-        "SwoopUpstreamError",
+        "SwoopTransportError", "SwoopUpstreamError",
         # Constants
         "SORT_TOP",
         "SORT_CHEAPEST",

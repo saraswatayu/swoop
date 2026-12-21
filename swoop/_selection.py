@@ -18,7 +18,7 @@ from ._validate import (
     validate_time_range,
 )
 from .decoder import Itinerary, RawSearchResult, itinerary_matches_flight
-from .exceptions import SwoopError, SwoopUpstreamError
+from .exceptions import SwoopError, SwoopTransportError, SwoopUpstreamError
 from .models import Passengers, PriceResult, ResolvedLeg, SearchResult, TransportConfig, TripLeg, TripOption
 from .rpc import (
     SORT_DEPARTURE_TIME,
@@ -340,11 +340,11 @@ def search_trip_options(
     started_at = time.monotonic()
     is_complete = len(first_candidates) <= beam_width
     prefixes = [[itinerary] for itinerary in first_candidates[:beam_width]]
-    # Remember the last staged upstream rejection. A single bad branch degrades
+    # Remember the last branch that failed. A single bad branch degrades
     # gracefully (below), but if the beam collapses to zero results entirely it
     # was an outage, not "no such trip" — surface it rather than returning an
     # empty SearchResult the CLI would render as "No flights found".
-    upstream_error: Optional[SwoopUpstreamError] = None
+    branch_error: Optional[SwoopError] = None
 
     for _ in range(1, len(request_legs)):
         next_prefixes: list[list[Itinerary]] = []
@@ -372,14 +372,11 @@ def search_trip_options(
                     exclude_basic_economy=exclude_basic,
                     retain_raw=False,
                 )
-            except SwoopUpstreamError as exc:
-                # A transient upstream rejection on one beam branch must not
-                # sink the whole multi-city search. Before SwoopUpstreamError
-                # existed this path returned None and was absorbed here as an
-                # empty stage; preserve that graceful degradation and just mark
-                # the result incomplete. The first pass (no prefix yet) still
-                # raises, since a rejected first call means no results at all.
-                upstream_error = exc
+            except (SwoopTransportError, SwoopUpstreamError) as exc:
+                # One failed branch must not sink the whole multi-city search:
+                # keep the rest and mark the result incomplete. The first pass
+                # (no prefix yet) still raises, since then there is no result.
+                branch_error = exc
                 is_complete = False
                 continue
             stage_candidates = _iter_raw_itineraries(stage_result)
@@ -414,10 +411,10 @@ def search_trip_options(
         )
         for prefix in prefixes[:max_results]
     ]
-    if not options and upstream_error is not None:
-        # Every beam branch was rejected upstream — this is an outage, not an
+    if not options and branch_error is not None:
+        # Every beam branch failed — this is an outage, not an
         # empty itinerary set. Surface it instead of an empty SearchResult.
-        raise upstream_error
+        raise branch_error
     result = SearchResult(results=options, price_range=None, is_complete=is_complete)
 
     return result

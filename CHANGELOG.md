@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`SwoopTransportError`** for a request that gets no response (timeout, DNS, dropped connection). It is a `SwoopError`, with the HTTP client's own exception as its cause. Before, that exception reached you as it was, and the CLI printed a traceback.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

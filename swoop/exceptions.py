@@ -15,9 +15,12 @@ line.** The specifics:
    :class:`SwoopUpstreamError`. A genuinely
    empty result (no flights) is *not* an error: it returns an empty result.
 
+   A request that gets no usable response (timeout, DNS, dropped connection)
+   raises :class:`SwoopTransportError`.
+
 2. Aggregate / fan-out calls degrade, but not silently. The multi-city beam in
    ``search`` keeps the chains it found and raises only if *every* branch was
-   rejected upstream. ``price_explore_all`` prices what it can and raises only
+   rejected upstream or lost in transit. ``price_explore_all`` prices what it can and raises only
    if *every* destination was rejected upstream; a partial outage leaves the
    affected slots ``None`` (logged).
 
@@ -41,6 +44,14 @@ the known codes.
 
 class SwoopError(Exception):
     """Base exception for all swoop errors."""
+
+
+class SwoopTransportError(SwoopError):
+    """Raised when a request gets no usable HTTP response.
+
+    A timeout, a DNS failure or a dropped connection. ``__cause__`` holds the
+    HTTP client's own exception.
+    """
 
 
 class SwoopHTTPError(SwoopError):

@@ -45,6 +45,7 @@ from .exceptions import (
     SwoopHTTPError,
     SwoopParseError,
     SwoopRateLimitError,
+    SwoopTransportError,
     SwoopUpstreamError,
 )
 from .builders import CabinClass, SearchLeg
@@ -294,6 +295,7 @@ def search(
         A trip-level :class:`SearchResult` with shopping totals.
 
     Raises:
+        SwoopTransportError: If no response arrives (timeout, DNS, connection).
         SwoopHTTPError: If Google Flights returns a non-200 response.
         SwoopRateLimitError: If Google Flights returns HTTP 429.
         SwoopUpstreamError: If Google rejects the request with a structured
@@ -1222,6 +1224,7 @@ __all__ = [
     "SwoopHTTPError",
     "SwoopParseError",
     "SwoopRateLimitError",
+    "SwoopTransportError",
     "SwoopUpstreamError",
     # Constants
     "SORT_TOP",

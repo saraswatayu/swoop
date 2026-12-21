@@ -17,7 +17,7 @@ from .builders import CABIN_CLASS_MAP, CabinClass
 from .decoder import _safe_get, raise_if_error_envelope
 from .exceptions import SwoopParseError, SwoopUpstreamError
 from .models import Deal, DealsResult, Passengers, TransportConfig
-from .rpc import _apply_country, _effective_country, _encode_f_req_payload, _get_client, _post_with_retry
+from .rpc import _apply_country, _effective_country, _encode_f_req_payload, _get_client, _post_with_retry, _transport_errors
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +41,12 @@ def _establish_session(
     """GET the deals page to establish session cookies on the client."""
     url = _apply_country(DEALS_PAGE_URL, transport.country)
     logger.debug("Establishing deals session via GET %s", url)
-    client.get(
-        url,
-        headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
-        timeout=transport.timeout,
-    )
+    with _transport_errors():
+        client.get(
+            url,
+            headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
+            timeout=transport.timeout,
+        )
 
 
 # ---------------------------------------------------------------------------

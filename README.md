@@ -521,6 +521,8 @@ Price a selected trip row by opaque selector and return `PriceResult | None`. If
 
 Low-level single-pass search escape hatch. Returns `RawSearchResult` with raw `best` and `other` itinerary buckets from one RPC pass.
 
+Pass `page_only=True` to read the public results page and skip the RPC. Use it for repeated checks of a known flight: Google often rejects the RPC, and this sends one request instead of two. The page has only Google's short list, so narrow the search with `airlines` and `max_stops`. A bot check raises `SwoopParseError`. Wait before you try again, because more requests can extend a block.
+
 ### `check_price(flight_number, *, origin, destination, date, **kwargs)`
 
 Look up the current bookable fare for a specific flight. Optimized for the "what does flight X cost?" use case.

@@ -110,7 +110,7 @@ swoop/
 
 **Next-leg flow:** `search_next_leg(selector)` → `_selection._find_selected_flights()` (one search per chosen flight) → one search for the open leg → `SearchResult` of whole trips
 
-**Low-level flow:** `search_raw()` → Google RPC (or `_page.load_after_rejection()` if rejected) → `decoder.decode_result()` → `RawSearchResult`
+**Low-level flow:** `search_raw()` → Google RPC (or `_page.load_after_rejection()` if rejected, or `_page.load()` alone with `page_only`) → `decoder.decode_result()` → `RawSearchResult`
 
 **CLI flow:** `swoop search` → `commands.search_cmd()` → `swoop.search()` / `swoop.search_legs()` → `formatters.format_search_table()`
 

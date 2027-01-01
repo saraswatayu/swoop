@@ -389,7 +389,7 @@ class TestSearchSignature:
             "return_date", "return_earliest_departure", "return_latest_departure",
             "selected_outbound_legs",
             "transport",
-            "exclude_basic_economy",
+            "exclude_basic_economy", "page_only",
         ]
         assert param_names == expected
 

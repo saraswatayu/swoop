@@ -1,4 +1,5 @@
-"""Public results-page source, used when Google rejects a signature-free RPC.
+"""Public results-page source, used when Google rejects a signature-free RPC
+or when the caller asks for it (``search_raw(page_only=True)``).
 
 Google sometimes answers an RPC with a bare gRPC status instead of data. The
 public search and deals pages embed the same payload the RPC returns, so a
@@ -22,7 +23,7 @@ from . import flights_pb2 as PB
 from .decoder import _safe_get
 from .exceptions import SwoopHTTPError, SwoopParseError, SwoopRateLimitError, SwoopUpstreamError
 from .models import TransportConfig
-from .rpc import _apply_country, _get_client
+from .rpc import _apply_country, _get_client, _transport_errors
 
 logger = logging.getLogger(__name__)
 
@@ -117,15 +118,19 @@ def _json_after(pattern: re.Pattern[str], html: str) -> Any:
         raise SwoopParseError(f"page data is not valid JSON: {exc}") from exc
 
 
-def _load(page_url: str, filters: list[Any], *, client: Any, transport: TransportConfig) -> list[Any]:
+def load(page_url: str, filters: list[Any], *, client: Any = None, transport: TransportConfig) -> list[Any]:
+    """Return the payload for ``filters`` from the public page."""
+    if client is None:
+        client = _get_client(transport.proxy, transport.impersonate)
     params = {"tfs": _tfs_from_filters(filters), "hl": "en"}
     if transport.currency:
         params["curr"] = transport.currency
-    response = client.get(
-        _apply_country(f"{page_url}?{urllib.parse.urlencode(params)}", transport.country),
-        headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
-        timeout=transport.timeout,
-    )
+    with _transport_errors():
+        response = client.get(
+            _apply_country(f"{page_url}?{urllib.parse.urlencode(params)}", transport.country),
+            headers={"accept": "text/html", "accept-language": "en-US,en;q=0.9"},
+            timeout=transport.timeout,
+        )
     if response.status_code == 429:
         raise SwoopRateLimitError()
     if response.status_code != 200:
@@ -154,10 +159,8 @@ def load_after_rejection(
     client: Any = None,
 ) -> list[Any]:
     """Return the payload for ``filters`` from the public page, or re-raise ``rejection``."""
-    if client is None:
-        client = _get_client(transport.proxy, transport.impersonate)
     try:
-        data = _load(page_url, filters, client=client, transport=transport)
+        data = load(page_url, filters, client=client, transport=transport)
     except SwoopRateLimitError:
         raise
     except Exception as exc:

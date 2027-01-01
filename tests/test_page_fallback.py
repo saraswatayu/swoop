@@ -13,7 +13,12 @@ from swoop import _deals, _explore, _page, rpc
 from swoop import flights_pb2 as PB
 from swoop._booking import parse_booking_payload
 from swoop.decoder import detect_error_envelope
-from swoop.exceptions import SwoopRateLimitError, SwoopUpstreamError
+from swoop.exceptions import (
+    SwoopParseError,
+    SwoopRateLimitError,
+    SwoopTransportError,
+    SwoopUpstreamError,
+)
 from swoop.models import Passengers, TransportConfig
 from tests.factories import FakeHTTPResponse, make_bare_error_response, make_page_html
 
@@ -203,6 +208,42 @@ class TestSearchFallback:
         with pytest.raises(SwoopUpstreamError) as excinfo:
             rpc._search_from_legs(_oneway())
         assert "/sgsync" in str(excinfo.value.__cause__)
+
+    def test_page_only_skips_the_rpc(self, monkeypatch):
+        def no_rpc(*a, **kw):
+            raise AssertionError("page_only must not call the RPC")
+
+        page = _Page(make_page_html(_filters(_oneway()), _shopping_data()))
+        monkeypatch.setattr(rpc, "_http_post", no_rpc)
+        monkeypatch.setattr(_page, "_get_client", lambda *a, **kw: page)
+        result = rpc.search_raw("JFK", "LAX", DATE, page_only=True)
+        times = [(i.departure_date, i.departure_time) for i in result.other]
+        assert times and times == sorted(times)
+        assert len(page.requested) == 1
+
+    def test_page_only_raises_on_a_bot_check_without_retrying(self, monkeypatch):
+        page = _Page(url="https://www.google.com/sgsync?url=x")
+        monkeypatch.setattr(_page, "_get_client", lambda *a, **kw: page)
+        with pytest.raises(SwoopParseError, match="/sgsync"):
+            rpc.search_raw("JFK", "LAX", DATE, page_only=True)
+        assert len(page.requested) == 1
+
+    def test_page_only_does_not_report_blank_lists_as_no_flights(self, monkeypatch):
+        data = _shopping_data()
+        data[2] = data[3] = None
+        page = _Page(make_page_html(_filters(_oneway()), data))
+        monkeypatch.setattr(_page, "_get_client", lambda *a, **kw: page)
+        with pytest.raises(SwoopParseError, match="no flights"):
+            rpc.search_raw("JFK", "LAX", DATE, page_only=True)
+
+    def test_page_only_reports_a_timeout_as_a_transport_error(self, monkeypatch):
+        class Hangs:
+            def get(self, *a, **kw):
+                raise TimeoutError("operation timed out")
+
+        monkeypatch.setattr(_page, "_get_client", lambda *a, **kw: Hangs())
+        with pytest.raises(SwoopTransportError):
+            rpc.search_raw("JFK", "LAX", DATE, page_only=True)
 
     def test_empty_page_is_not_reported_as_no_flights(self, rejected_rpc):
         data = _shopping_data()

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search_next_leg(selector)`** and `swoop next SELECTOR` list the flights you can take after a chosen one. A round-trip search lists outbound flights; this lists the returns for the one you pick, with trip totals.
 - **`Segment.cabin_class`** gives the cabin of each flight, also in JSON output. A business search can include a connecting flight in economy; Google already said so and swoop dropped it.
 - **Fares with bags.** `Passengers` has `carry_on_bags` and `checked_bags`, for the whole party. Search and bookable prices then include them. The CLI options are `--carry-on` and `--checked-bags`. `deals()` and `explore()` raise `ValueError` for bags, because their fares never include them.
+- **`search_raw(page_only=True)`** reads the public results page and skips the RPC that Google often rejects, so a check sends one request instead of two.
 - **`max_duration`, `min_layover` and `max_layover`** (minutes) in `search()`, `SearchLeg` and `swoop search`. Selectors keep them.
 
 ### Changed

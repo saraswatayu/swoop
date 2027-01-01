@@ -253,6 +253,7 @@ def _search_from_legs(
     exclude_basic_economy: bool = False,
     every_flight: bool = True,
     retain_raw: bool = True,
+    page_only: bool = False,
 ) -> Optional[RawSearchResult]:
     """Search Google Flights from normalized leg definitions."""
     filters = _build_filters_from_legs(
@@ -263,6 +264,16 @@ def _search_from_legs(
         exclude_basic_economy=exclude_basic_economy,
         every_flight=every_flight,
     )
+    if page_only:
+        from ._page import SEARCH_PAGE_URL, load
+
+        page = decode_result(load(SEARCH_PAGE_URL, filters[1], transport=transport))
+        if not (page.best or page.other):
+            # Google blanks the lists for trips it does not render, so this is
+            # not proof of "no flights".
+            raise SwoopParseError("page lists no flights")
+        return _sort_like_rpc(page, sort)
+
     encoded_body = _encode_f_req_payload(filters)
 
     res = _http_post(
@@ -546,6 +557,7 @@ def search_raw(
     selected_outbound_legs: Optional[list[list[Any]]] = None,
     transport: TransportConfig = TransportConfig(),
     exclude_basic_economy: bool = False,
+    page_only: bool = False,
 ) -> Optional[RawSearchResult]:
     """Search Google Flights via RPC endpoint and return decoded results.
 
@@ -555,8 +567,13 @@ def search_raw(
 
     Args:
         transport: HTTP transport configuration (default ``TransportConfig()``).
+        page_only: Read the public results page and skip the RPC, which Google
+            often rejects. One request instead of two, but the page has only
+            the short list above "View more flights".
 
     Raises:
+        SwoopParseError: With ``page_only``, if Google sends a bot check or any
+            other page without the requested flights.
         SwoopUpstreamError: If Google rejects the request with a structured
             ErrorResponse envelope (HTTP 200, no result payload) — an upstream
             outage, distinct from a genuinely empty result, which returns
@@ -592,6 +609,7 @@ def search_raw(
         legs, cabin=cabin, passengers=passengers,
         sort=sort, transport=transport,
         exclude_basic_economy=exclude_basic_economy,
+        page_only=page_only,
     )
 
 
